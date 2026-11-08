@@ -59,7 +59,7 @@ DEVELOPMENT_TEAM=YOURTEAMID sh scripts/build-release.sh
 
 ### AI 查词与翻译
 
-在 AI 设置填写兼容 Chat Completions 的基础地址或完整 `/chat/completions` 地址、模型和自己的密钥。支持 HTTPS，以及本机 HTTP 回环地址。验证连接会发送示例请求，可能产生费用；验证后仍需保存配置。
+在 AI 设置填写兼容 Chat Completions 的基础地址或完整 `/chat/completions` 地址、模型和自己的密钥。支持 HTTPS，以及本机 HTTP 回环地址。验证连接会发送示例请求，可能产生费用；验证后仍需在弹窗内点「保存」才生效。提示语需点底部「保存提示语」，其余设置自动保存。
 
 输入后显式提交：回车发送，Shift + Enter 换行。停止、关闭窗口或切换相关配置会取消当前请求。正常结果和已有内容的中断结果写入统一的本机历史；清空输入后查看历史，切换方式可查看同一原文已保存的其他结果。
 

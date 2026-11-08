@@ -13,6 +13,9 @@ final class AISettingsModel: ObservableObject {
     @Published private(set) var activeID: UUID
     @Published private(set) var savedActiveID: UUID
     @Published private(set) var savedActiveName: String
+    /// Anything that would be lost when the window closes: unsaved prompts, or
+    /// an auto-save that has not yet settled. Profile and language changes are
+    /// saved immediately, so they do not stay dirty.
     @Published private(set) var hasChanges = false
     @Published private(set) var shared: AISharedPreferences
     var selectedName: String { profileName(selectedID) }
@@ -20,6 +23,11 @@ final class AISettingsModel: ObservableObject {
     private func profileName(_ id: UUID) -> String {
         let name = profiles.first(where: { $0.id == id })?.name ?? ""
         return name.isEmpty ? "未命名配置" : name
+    }
+    /// The two prompts are the only fields that need an explicit save; compare
+    /// the editable copy against the last persisted one.
+    var hasUnsavedPrompts: Bool {
+        shared.wordPrompt != savedPrompts.word || shared.translationPrompt != savedPrompts.translation
     }
     @Published private(set) var availableModels: [String] = []
     @Published private(set) var isFetchingModels = false
@@ -46,18 +54,24 @@ final class AISettingsModel: ObservableObject {
     @Published private(set) var succeeded = false
     private let client: AIQueryServing
     private let loadSettings: () async throws -> AISavedSettings
-    private let saveSettings: ((AIConfiguration, String) async throws -> Void)?
-    private var task: Task<Void, Never>?
+    private let saveLibrary: ((AIServiceLibrary, [UUID: String]) async throws -> Void)?
+    private var loadTask: Task<Void, Never>?
+    private var saveTask: Task<Void, Never>?
     private var verification: Task<Void, Never>?
     private var revision = UUID()
     private var verificationRevision = UUID()
-    // One-shot callbacks for callers that must react once the save settles,
-    // such as the settings window's close-with-unsaved-changes flow.
+    // The last persisted prompt values; the editable copy lives in `shared`.
+    private var savedPrompts: (word: String, translation: String)
+    // Writes are serialized: at most one is in flight and the latest state is
+    // written once it settles, so rapid changes never race each other.
+    private var needsSave = false
+    private var pendingIncludesPrompts = false
+    private var pendingSuccessMessage: String?
     private var saveCompletions: [(Bool) -> Void] = []
 
     init(client: AIQueryServing = AIClient(),
          loadSettings: @escaping () async throws -> AISavedSettings = { try await AISettingsStore.load() },
-         saveSettings: ((AIConfiguration, String) async throws -> Void)? = nil) {
+         saveLibrary: ((AIServiceLibrary, [UUID: String]) async throws -> Void)? = nil) {
         let library = AISettingsStore.library
         configuration = library.effectiveConfiguration
         profiles = library.profiles
@@ -66,9 +80,10 @@ final class AISettingsModel: ObservableObject {
         savedActiveID = library.selectedID
         savedActiveName = library.selected.name
         shared = library.preferences
+        savedPrompts = (library.preferences.wordPrompt, library.preferences.translationPrompt)
         self.client = client
         self.loadSettings = loadSettings
-        self.saveSettings = saveSettings
+        self.saveLibrary = saveLibrary
     }
 
     func load() {
@@ -78,7 +93,7 @@ final class AISettingsModel: ObservableObject {
         let loadSettings = loadSettings
         let profile = profiles.first(where: { $0.id == selectedID })
         let useSelected = selectedID != AISettingsStore.library.selectedID
-        task = Task { [weak self] in
+        loadTask = Task { [weak self] in
             do {
                 let saved: AISavedSettings
                 if useSelected, let profile {
@@ -90,17 +105,28 @@ final class AISettingsModel: ObservableObject {
                 self.key = saved.key
                 self.loaded = true
                 self.isLoading = false
-                self.task = nil
+                self.loadTask = nil
+                if self.needsSave { self.beginPersist() }
             } catch {
                 guard !Task.isCancelled, let self, self.revision == token else { return }
-                self.isLoading = false; self.task = nil
+                self.isLoading = false; self.loadTask = nil
                 self.message = error.localizedDescription; self.succeeded = false
+                self.failDeferredSave()
             }
         }
     }
 
-    private func draft() throws -> AISavedSettings {
-        var value = shared.applying(to: configuration)
+    /// Validates and trims the currently selected profile's configuration. When
+    /// `usingPromptDrafts` is false (auto-saves and verification), the last saved
+    /// prompts stand in for any in-progress prompt edits so they cannot block an
+    /// unrelated change or connection check.
+    private func draft(usingPromptDrafts: Bool) throws -> AISavedSettings {
+        var effective = shared
+        if !usingPromptDrafts {
+            effective.wordPrompt = savedPrompts.word
+            effective.translationPrompt = savedPrompts.translation
+        }
+        var value = effective.applying(to: configuration)
         value.address = value.address.trimmingCharacters(in: .whitespacesAndNewlines)
         value.model = value.model.trimmingCharacters(in: .whitespacesAndNewlines)
         let secret = key.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -108,57 +134,99 @@ final class AISettingsModel: ObservableObject {
         return AISavedSettings(configuration: value, key: secret)
     }
 
+    private func validatePromptDrafts() throws {
+        let word = shared.wordPrompt.trimmingCharacters(in: .whitespacesAndNewlines)
+        let translation = shared.translationPrompt.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !word.isEmpty, !translation.isEmpty,
+              shared.wordPrompt.count <= AIConfiguration.maximumPrompt,
+              shared.translationPrompt.count <= AIConfiguration.maximumPrompt else {
+            throw AIError.validation("解释和翻译提示语不能为空，且每份最多 \(AIConfiguration.maximumPrompt) 字。")
+        }
+    }
+
+    /// Explicit save for the prompts (and any other state that happens to be
+    /// pending). Everything else saves automatically, so this is the only
+    /// user-facing save action on the AI page.
     func save(completion: ((Bool) -> Void)? = nil) {
-        guard loaded else {
-            succeeded = false
-            message = "尚未读取钥匙串，请先读取钥匙串后重试。"
+        cancelModels(); cancelVerification(clearFeedback: true)
+        succeeded = false
+        do { try validatePromptDrafts() }
+        catch {
+            message = error.localizedDescription
             completion?(false)
             return
         }
-        if isSaving {
-            // A save is already running: report its result rather than dropping
-            // the request (the settings window can be closed during a save).
-            if let completion { saveCompletions.append(completion) }
-            return
-        }
+        persistNow(includePromptDrafts: true, successMessage: "已保存提示语。", completion: completion)
+    }
+
+    /// Persists profile changes made in the editor sheet, immediately.
+    func saveProfileChanges() {
+        persistNow(includePromptDrafts: false)
+    }
+
+    private func persistNow(includePromptDrafts: Bool,
+                            successMessage: String? = nil,
+                            completion: ((Bool) -> Void)? = nil) {
         if let completion { saveCompletions.append(completion) }
-        cancelModels(); cancelVerification(clearFeedback: true)
-        succeeded = false; message = nil
-        let saved: AISavedSettings
-        do { saved = try draft() } catch {
-            message = "「\(selectedName)」：" + error.localizedDescription
+        pendingIncludesPrompts = pendingIncludesPrompts || includePromptDrafts
+        if let successMessage { pendingSuccessMessage = successMessage }
+        message = nil; succeeded = false
+        guard !isSaving else { needsSave = true; return }
+        // Wait out a pending keychain read (for example after deleting the
+        // selected interface); the load completion flushes the deferred write.
+        if isLoading { needsSave = true; return }
+        beginPersist()
+    }
+
+    private func beginPersist() {
+        needsSave = false
+        let includePrompts = pendingIncludesPrompts
+        pendingIncludesPrompts = false
+        let successMessage = pendingSuccessMessage
+        pendingSuccessMessage = nil
+        guard loaded else {
+            succeeded = false
+            message = "尚未读取钥匙串，请先读取钥匙串后重试。"
             finishSave(success: false)
             return
         }
-        isSaving = true
+        var persistedShared = shared
+        if !includePrompts {
+            persistedShared.wordPrompt = savedPrompts.word
+            persistedShared.translationPrompt = savedPrompts.translation
+        }
         syncDraft()
-        let editingID = selectedID
-        let library = AIServiceLibrary(profiles: profiles, selectedID: activeID, shared: shared)
+        let library = AIServiceLibrary(profiles: profiles, selectedID: activeID, shared: persistedShared)
         let keys = draftKeys
-        let saveSettings = saveSettings
-        let token = revision
-        task = Task { [weak self] in
+        let saveLibrary = saveLibrary
+        isSaving = true
+        saveTask = Task { [weak self] in
             do {
-                if let saveSettings { try await saveSettings(saved.configuration, saved.key) }
-                else {
-                    var normalized = library
-                    if let index = normalized.profiles.firstIndex(where: { $0.id == editingID }) {
-                        normalized.profiles[index].configuration = saved.configuration
-                    }
-                    var normalizedKeys = keys
-                    normalizedKeys[editingID] = saved.key
-                    try await AISettingsStore.saveLibrary(normalized, keys: normalizedKeys)
+                if let saveLibrary { try await saveLibrary(library, keys) }
+                else { try await AISettingsStore.saveLibrary(library, keys: keys) }
+                guard let self else { return }
+                self.isSaving = false; self.saveTask = nil
+                let savedName = library.profiles.first(where: { $0.id == library.selectedID })?.name ?? ""
+                self.savedActiveID = library.selectedID
+                self.savedActiveName = savedName.isEmpty ? "未命名配置" : savedName
+                if includePrompts {
+                    self.savedPrompts = (persistedShared.wordPrompt, persistedShared.translationPrompt)
                 }
-                guard !Task.isCancelled, let self, self.revision == token else { return }
-                self.configuration = saved.configuration
-                self.savedActiveID = self.activeID; self.savedActiveName = self.activeName
-                self.hasChanges = false
-                self.isSaving = false; self.task = nil; self.succeeded = true
-                self.message = "已保存全部更改，查询使用「\(self.activeName)」。"
-                self.finishSave(success: true)
+                if let successMessage {
+                    self.succeeded = true; self.message = successMessage
+                } else {
+                    self.succeeded = false; self.message = nil
+                }
+                self.hasChanges = self.hasUnsavedPrompts
+                if self.needsSave { self.beginPersist() }
+                else { self.finishSave(success: true) }
             } catch {
-                guard !Task.isCancelled, let self, self.revision == token else { return }
-                self.isSaving = false; self.task = nil; self.message = error.localizedDescription
+                guard let self else { return }
+                self.isSaving = false; self.saveTask = nil
+                self.succeeded = false; self.message = error.localizedDescription
+                self.hasChanges = true
+                self.needsSave = false
+                self.pendingIncludesPrompts = false; self.pendingSuccessMessage = nil
                 self.finishSave(success: false)
             }
         }
@@ -170,6 +238,16 @@ final class AISettingsModel: ObservableObject {
         for completion in completions { completion(success) }
     }
 
+    /// A save was deferred until a keychain read finished, but that read failed:
+    /// settle it so a close/termination waiter can never hang.
+    private func failDeferredSave() {
+        guard needsSave else { return }
+        needsSave = false
+        pendingIncludesPrompts = false
+        pendingSuccessMessage = nil
+        finishSave(success: false)
+    }
+
     func verify() {
         guard !isSaving, !isVerifying else { return }
         guard loaded else {
@@ -177,7 +255,7 @@ final class AISettingsModel: ObservableObject {
             return
         }
         let saved: AISavedSettings
-        do { saved = try draft() }
+        do { saved = try draft(usingPromptDrafts: false) }
         catch { verificationState = .failure(error.localizedDescription); return }
         verificationState = .checking
         let token = verificationRevision
@@ -217,7 +295,7 @@ final class AISettingsModel: ObservableObject {
     func finishEditingProfile() -> Bool {
         guard loaded, !isSaving else { return false }
         do {
-            let saved = try draft()
+            let saved = try draft(usingPromptDrafts: false)
             configuration = saved.configuration; key = saved.key
             syncDraft()
             editorSnapshot = nil
@@ -234,7 +312,7 @@ final class AISettingsModel: ObservableObject {
         // save starts, so the draft reverting must not race the keychain write.
         guard !isSaving, let snapshot = editorSnapshot else { return }
         cancelModels(); cancelVerification(clearFeedback: true)
-        task?.cancel(); task = nil; revision = UUID()
+        loadTask?.cancel(); loadTask = nil; revision = UUID()
         profiles = snapshot.profiles; selectedID = snapshot.selectedID
         configuration = snapshot.configuration; key = snapshot.key; draftKeys = snapshot.keys
         loaded = snapshot.loaded; hasChanges = snapshot.hasChanges; isLoading = false
@@ -268,8 +346,12 @@ final class AISettingsModel: ObservableObject {
     }
     func updateShared<Value: Equatable>(_ path: WritableKeyPath<AISharedPreferences, Value>, value: Value) {
         guard shared[keyPath: path] != value else { return }
-        edited()
+        let isPrompt = (path as AnyKeyPath) == \AISharedPreferences.wordPrompt
+            || (path as AnyKeyPath) == \AISharedPreferences.translationPrompt
+        edited(markChanges: isPrompt)
         shared[keyPath: path] = value
+        // Prompt edits stay drafts until 保存提示语; language selectors are
+        // persisted by the view calling saveProfileChanges() right after.
     }
     func useSelectedProfile() {
         guard loaded, !isSaving, activeID != selectedID else { return }
@@ -289,14 +371,16 @@ final class AISettingsModel: ObservableObject {
         if let secret = draftKeys[id] { key = secret; return }
         loaded = false; isLoading = true
         let token = revision
-        task = Task { [weak self] in
+        loadTask = Task { [weak self] in
             do {
                 let secret = try await KeychainStore.loadSecret(account: profile.keyAccount)
                 guard !Task.isCancelled, let self, self.revision == token else { return }
-                self.key = secret; self.loaded = true; self.isLoading = false; self.task = nil
+                self.key = secret; self.loaded = true; self.isLoading = false; self.loadTask = nil
+                if self.needsSave { self.beginPersist() }
             } catch {
                 guard !Task.isCancelled, let self, self.revision == token else { return }
-                self.isLoading = false; self.task = nil; self.message = error.localizedDescription
+                self.isLoading = false; self.loadTask = nil; self.message = error.localizedDescription
+                self.failDeferredSave()
             }
         }
     }
@@ -373,13 +457,20 @@ final class AISettingsModel: ObservableObject {
         else if wasVerifying { verificationState = .cancelled }
     }
     func close() {
-        cancelVerification(clearFeedback: true); task?.cancel(); task = nil; revision = UUID()
+        cancelVerification(clearFeedback: true)
+        loadTask?.cancel(); loadTask = nil
+        saveTask?.cancel(); saveTask = nil
+        revision = UUID()
         cancelModels(); draftKeys.removeAll(); editorSnapshot = nil; saveCompletions.removeAll()
+        needsSave = false; pendingIncludesPrompts = false; pendingSuccessMessage = nil
         let library = AISettingsStore.library
         profiles = library.profiles; selectedID = library.selectedID; activeID = library.selectedID
         shared = library.preferences
+        savedPrompts = (library.preferences.wordPrompt, library.preferences.translationPrompt)
         savedActiveID = library.selectedID; savedActiveName = library.selected.name; hasChanges = false
         key = ""; loaded = false; isLoading = false; isSaving = false
     }
-    deinit { task?.cancel(); verification?.cancel(); modelsTask?.cancel() }
+    deinit {
+        loadTask?.cancel(); saveTask?.cancel(); verification?.cancel(); modelsTask?.cancel()
+    }
 }

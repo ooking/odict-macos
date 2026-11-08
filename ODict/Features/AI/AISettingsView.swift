@@ -27,12 +27,14 @@ struct AISettingsView: View {
             get: { profileToDelete != nil }, set: { if !$0 { profileToDelete = nil } }), presenting: profileToDelete) { profile in
             Button("取消", role: .cancel) { profileToDelete = nil }
             Button("删除", role: .destructive) {
-                model.removeProfile(profile.id); profileToDelete = nil
+                model.removeProfile(profile.id)
+                model.saveProfileChanges()
+                profileToDelete = nil
             }
         } message: { profile in
             Text(profile.id == model.activeID
-                 ? "保存后删除此接口及其密钥，并将首个剩余接口设为默认。公共设置会保留。"
-                 : "保存后删除此接口及其密钥。公共设置会保留。")
+                 ? "删除后立即生效，并清除此接口的密钥；若删除默认接口，首个剩余接口将设为默认。公共设置会保留。"
+                 : "删除后立即生效，并清除此接口的密钥。公共设置会保留。")
         }
     }
 
@@ -45,16 +47,8 @@ struct AISettingsView: View {
 
     private var serviceSettings: some View {
         group {
-            HStack {
-                Text("AI 接口").font(AppTypography.section)
-                Spacer()
-                Button("添加接口") {
-                    isAddingProfile = true
-                    model.beginAddingProfile(); showsEditor = true
-                }
-                .disabled(!model.loaded || model.profiles.count >= AISettingsStore.maximumProfiles)
-            }
-            help("查询使用默认接口。列表中的更改需点击底部「保存所有更改」后生效；编辑接口时在弹窗内点「保存」即生效。")
+            Text("AI 接口").font(AppTypography.section)
+            help("查询使用默认接口。添加、编辑、删除或更换默认后自动保存；编辑接口时在弹窗内点「保存」即生效。")
             serviceTable
                 .disabled(!model.loaded)
             if model.isLoading {
@@ -113,7 +107,10 @@ struct AISettingsView: View {
                 }
                 Button("删除") { profileToDelete = profile }
                     .disabled(model.profiles.count <= 1)
-                Button("设为默认") { model.setDefaultProfile(profile.id) }
+                Button("设为默认") {
+                    model.setDefaultProfile(profile.id)
+                    model.saveProfileChanges()
+                }
                     .disabled(profile.id == model.activeID)
             }.controlSize(.small).fixedSize().frame(width: 172, alignment: .leading)
         }.padding(.vertical, 4)
@@ -160,7 +157,7 @@ struct AISettingsView: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 HStack {
-                    help("保存后立即生效并关闭，同时保存列表中的其他更改。")
+                    help("保存后立即生效并关闭。")
                     Spacer()
                     Button("取消") { model.cancelEditingProfile(); showsEditor = false }
                         .keyboardShortcut(.cancelAction)
@@ -223,11 +220,11 @@ struct AISettingsView: View {
     private var sharedSettings: some View {
         group {
             Text("公共设置").font(AppTypography.section)
-            help("所有服务配置共用，切换服务时保持不变。")
-            Picker("翻译方向", selection: sharedSetting(\.target)) {
+            help("所有服务配置共用，切换服务时保持不变。翻译方向与解释语言自动保存。")
+            Picker("翻译方向", selection: autoSavingSharedSetting(\.target)) {
                 ForEach(AITargetLanguage.allCases) { Text($0.title).tag($0) }
             }
-            Picker("解释语言", selection: sharedSetting(\.explanationLanguage)) {
+            Picker("解释语言", selection: autoSavingSharedSetting(\.explanationLanguage)) {
                 ForEach(AITargetLanguage.allCases.filter { $0 != .automatic }) { Text($0.title).tag($0) }
             }
             help("自动互译：中文译成英文，其他语言译成简体中文。")
@@ -236,7 +233,7 @@ struct AISettingsView: View {
                 VStack(alignment: .leading, spacing: 16) {
                     prompt("单词 / 短语解释", text: sharedSetting(\.wordPrompt), defaultValue: AIConfiguration.defaultWordPrompt)
                     prompt("句子翻译", text: sharedSetting(\.translationPrompt), defaultValue: AIConfiguration.defaultTranslationPrompt)
-                    help("每份最多 6000 字，直接返回 Markdown 结果。")
+                    help("每份最多 6000 字，直接返回 Markdown 结果。提示语修改后需点击底部「保存提示语」生效。")
                 }.padding(.top, 12)
             }.font(AppTypography.secondary)
         }
@@ -253,24 +250,29 @@ struct AISettingsView: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
             HStack {
-                help(model.hasChanges ? "有未保存的更改。" : SettingsSaveHint.manual)
+                help(model.hasUnsavedPrompts ? "提示语有未保存的更改。" : "除提示语外，更改自动保存。")
                 Spacer()
                 if model.isSaving { ProgressView().controlSize(.small) }
-                Button(model.isSaving ? "正在保存…" : "保存所有更改") { model.save() }
+                Button(model.isSaving ? "正在保存…" : "保存提示语") { model.save() }
                     .keyboardShortcut(.defaultAction)
-                    .disabled(!model.loaded || model.isSaving || !model.hasChanges)
+                    .disabled(!model.loaded || model.isSaving || !model.hasUnsavedPrompts)
+                Button("添加接口") {
+                    isAddingProfile = true
+                    model.beginAddingProfile(); showsEditor = true
+                }
+                .disabled(!model.loaded || model.isSaving || model.profiles.count >= AISettingsStore.maximumProfiles)
             }
         }
     }
-    /// The editor is part of the same explicit-save page: one click commits the
-    /// staged profile together with every other pending change, then closes.
+    /// The editor persists just this profile; other settings already save on
+    /// their own, so one click commits the profile and closes the sheet.
     private func saveAndClose() {
         guard model.hasChanges else {
             model.cancelEditingProfile(); showsEditor = false
             return
         }
         guard model.finishEditingProfile() else { return }
-        model.save()
+        model.saveProfileChanges()
         showsEditor = false
     }
     @ViewBuilder private var verificationFeedback: some View {
@@ -299,6 +301,13 @@ struct AISettingsView: View {
     }
     private func sharedSetting<Value: Equatable>(_ path: WritableKeyPath<AISharedPreferences, Value>) -> Binding<Value> {
         Binding(get: { model.shared[keyPath: path] }, set: { model.updateShared(path, value: $0) })
+    }
+    /// Language selectors auto-save: mutate the shared value, then persist.
+    private func autoSavingSharedSetting<Value: Equatable>(_ path: WritableKeyPath<AISharedPreferences, Value>) -> Binding<Value> {
+        Binding(get: { model.shared[keyPath: path] }, set: {
+            model.updateShared(path, value: $0)
+            model.saveProfileChanges()
+        })
     }
     private func group<Content: View>(@ViewBuilder content: () -> Content) -> some View {
         VStack(alignment: .leading, spacing: 14, content: content).padding(20)

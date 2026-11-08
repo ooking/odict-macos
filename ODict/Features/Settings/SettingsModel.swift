@@ -1,11 +1,10 @@
 import SwiftUI
 
 /// One save model for every settings page: all pages save automatically except
-/// the AI configuration, which contains a key and prompts and needs an explicit
-/// save. Pages state that rule with these sentences so the copy cannot drift.
+/// the AI prompts, which need an explicit save. Pages state the rule with the
+/// same sentence so the copy cannot drift.
 enum SettingsSaveHint {
     static let automatic = "更改自动保存。"
-    static let manual = "更改需手动保存。"
 }
 
 extension Notification.Name {

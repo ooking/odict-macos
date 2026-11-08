@@ -38,7 +38,7 @@ private actor SettingsFixtureClient: AIQueryServing {
         configuration.model = "success"
         let saved = AISavedSettings(configuration: configuration, key: "")
         let client = SettingsFixtureClient()
-        let model = AISettingsModel(client: client, loadSettings: { saved }, saveSettings: { _, _ in })
+        let model = AISettingsModel(client: client, loadSettings: { saved }, saveLibrary: { _, _ in })
         model.load()
         try await settle { model.loaded }
         model.verify()

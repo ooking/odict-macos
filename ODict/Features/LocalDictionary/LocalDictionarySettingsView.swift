@@ -115,6 +115,21 @@ struct LocalDictionarySettingsView: View {
         SettingsPage {
             systemSettings
             mdxSettings
+        } actions: {
+            VStack(alignment: .leading, spacing: 8) {
+                if let message = model.message {
+                    Text(message).font(AppTypography.secondary).foregroundColor(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                HStack {
+                    Text(SettingsSaveHint.automatic)
+                        .font(AppTypography.secondary).foregroundColor(.secondary)
+                    Spacer()
+                    Button("重新加载样式与摘要规则", action: model.reload).disabled(model.busy)
+                    Button("添加 MDX 词典…", action: model.add).disabled(model.busy)
+                    if model.busy { ProgressView().controlSize(.small) }
+                }
+            }
         }
         .font(AppTypography.body).onDisappear { model.close() }
         .onReceive(NotificationCenter.default.publisher(for: LocalDictionaryStore.changed)) { _ in
@@ -183,17 +198,6 @@ struct LocalDictionarySettingsView: View {
             }
             Text("每本词典建议使用独立文件夹。可独立开关每本词典的覆盖样式。展示样式可编辑目录中的 odict-overrides.css，也可自行添加 odict-overrides.js；重新查询后生效。移除配置不会删除词典文件。")
                 .font(AppTypography.secondary).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
-            VStack(alignment: .leading, spacing: 8) {
-                if let message = model.message {
-                    Text(message).font(AppTypography.secondary).foregroundColor(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                HStack {
-                    Button("添加 MDX 词典…", action: model.add).disabled(model.busy)
-                    Button("重新加载样式与摘要规则", action: model.reload).disabled(model.busy)
-                    if model.busy { ProgressView().controlSize(.small) }
-                }
-            }
         }
     }
 

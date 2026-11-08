@@ -29,7 +29,9 @@ final class TranslationHistoryModel: ObservableObject {
             do {
                 let values = try await store.summaries()
                 guard let self, self.generation == token, !Task.isCancelled else { return }
-                self.groups = values; self.loaded = true; self.message = nil
+                let capacity = TranslationHistorySettings.capacity()
+                self.groups = capacity >= values.count ? values : Array(values.prefix(capacity))
+                self.loaded = true; self.message = nil
             } catch {
                 if self?.generation == token { self?.message = "无法读取查询历史，请检查磁盘空间与文件权限后重试。" }
             }

@@ -57,8 +57,8 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         releaseWindow()
     }
 
-    /// The AI page is the only page whose changes are not saved automatically.
-    /// Ask before closing instead of dropping a pending key or prompt edit.
+    /// Only the AI prompts are not saved automatically. Ask before closing
+    /// instead of dropping a pending prompt edit.
     func windowShouldClose(_ sender: NSWindow) -> Bool {
         guard let model, model.ai.hasChanges else { return true }
         guard !savingBeforeClose else { return false }
@@ -71,8 +71,8 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         }
         let alert = NSAlert()
         alert.alertStyle = .warning
-        alert.messageText = "有未保存的 AI 设置"
-        alert.informativeText = "其他设置页的更改已自动保存。AI 配置包含密钥与提示语，需要手动保存；关闭窗口会丢弃这些更改。"
+        alert.messageText = "有未保存的提示语"
+        alert.informativeText = "除提示语外，其余设置已自动保存。提示语需手动保存；关闭窗口会丢弃未保存的提示语。"
         alert.addButton(withTitle: "保存并关闭")
         alert.addButton(withTitle: "放弃更改")
         alert.addButton(withTitle: "取消")
@@ -90,7 +90,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
 
     /// App termination closes windows without consulting `windowShouldClose`, so
     /// the same save/discard/cancel decision is offered explicitly instead of
-    /// silently dropping the AI changes.
+    /// silently dropping unsaved prompt edits.
     func confirmUnsavedAIChangesForTermination() async -> Bool {
         guard let model, model.ai.hasChanges else { return true }
         if model.ai.isSaving {
@@ -100,8 +100,8 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         }
         let alert = NSAlert()
         alert.alertStyle = .warning
-        alert.messageText = "有未保存的 AI 设置"
-        alert.informativeText = "其他设置页的更改已自动保存。AI 配置包含密钥与提示语，需要手动保存；退出应用会丢弃这些更改。"
+        alert.messageText = "有未保存的提示语"
+        alert.informativeText = "除提示语外，其余设置已自动保存。提示语需手动保存；退出应用会丢弃未保存的提示语。"
         alert.addButton(withTitle: "保存并退出")
         alert.addButton(withTitle: "放弃更改")
         alert.addButton(withTitle: "取消")
