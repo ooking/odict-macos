@@ -7,7 +7,6 @@ enum SettingsCategory: String, CaseIterable, Identifiable {
     case capture = "取词方式"
     case dictionaries = "本地词典"
     case pronunciation = "发音"
-    case history = "查询历史"
     case service = "在线词典"
     case ai = "AI翻译"
     case appearance = "外观"
@@ -21,7 +20,6 @@ enum SettingsCategory: String, CaseIterable, Identifiable {
         case .capture: return "text.cursor"
         case .dictionaries: return "books.vertical"
         case .pronunciation: return "speaker.wave.2"
-        case .history: return "clock.arrow.circlepath"
         case .service: return "network"
         case .ai: return "sparkles"
         case .appearance: return "paintpalette"
@@ -31,11 +29,10 @@ enum SettingsCategory: String, CaseIterable, Identifiable {
     }
     var subtitle: String {
         switch self {
-        case .general: return "管理查询来源的顺序和启用状态。"
+        case .general: return "管理查询来源、查询历史与取词窗口。"
         case .capture: return "选择一种方式，了解用法并按需开启。"
         case .dictionaries: return "管理系统词典、本地 MDX 词典和词典资源。"
         case .pronunciation: return "管理发音来源、启用状态和图标颜色。"
-        case .history: return "统一管理词典和 AI 查询历史。"
         case .service: return "连接在线词典，补充本地未收录的内容。"
         case .ai: return "管理 AI 服务，设置所有服务共用的翻译偏好。"
         case .appearance: return "设置阅读内容的字体与排版。"
@@ -54,10 +51,6 @@ struct SettingsView: View {
     @AppStorage(CaptureMethod.screenshot.preferenceKey) private var screenshotEnabled = false
     @AppStorage(CaptureMethod.hover.preferenceKey) private var hoverEnabled = false
     @AppStorage(HoverTrigger.preferenceKey) private var hoverTrigger = HoverTrigger.control.rawValue
-    @AppStorage(LookupCacheSettings.capacityKey) private var cacheCapacity = LookupCacheSettings.defaultCapacity
-    @State private var cacheCapacityDraft = String(LookupCacheSettings.capacity(in: .standard))
-    @State private var historyCapacityDraft = String(TranslationHistorySettings.capacity())
-    @State private var historyCapacityMessage: String?
     @State private var selectedCaptureMethod = CaptureMethod.selection
     @State private var accessibilityAllowed = false
     @State private var screenAllowed = false
@@ -95,9 +88,6 @@ struct SettingsView: View {
             Text("请在系统设置的「隐私与安全性 → \(method.permissionTitle)」中允许 ODict。授权后返回，将自动开启\(method.title)。" + (method.usesScreenPermission ? "若系统提示需要重新打开应用，请重开后再次开启。" : ""))
         }
         .onChange(of: hoverEnabled) { _ in notifyHoverPreferenceChanged() }
-        .onChange(of: cacheCapacity) { _ in
-            NotificationCenter.default.post(name: LookupCacheSettings.changed, object: nil)
-        }
         .onChange(of: hoverTrigger) { _ in notifyHoverPreferenceChanged() }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             refreshPermissions()
@@ -146,17 +136,6 @@ struct SettingsView: View {
         case .dictionaries:
             LocalDictionarySettingsView(model: dictionaryModel)
         case .pronunciation: PronunciationSettingsView()
-        case .history:
-            SettingsPage { historySettings } actions: {
-                VStack(alignment: .leading, spacing: 8) {
-                    if let message = historyCapacityMessage { helpText(message) }
-                    HStack {
-                        helpText("修改后需保存。")
-                        Spacer()
-                        Button("保存", action: saveHistoryCapacity).keyboardShortcut(.defaultAction)
-                    }
-                }
-            }
         case .service:
             SettingsPage { serviceSettings }
         case .ai: AISettingsView(model: model.ai)
@@ -184,54 +163,6 @@ struct SettingsView: View {
                 helpText("设置自动保存。点击快捷键框后按组合键，按删除键清除。")
             }
         }
-    }
-
-    private var historySettings: some View {
-        settingsGroup {
-            HStack {
-                Text("查询历史保留数量")
-                Spacer()
-                TextField("历史保留数量", text: Binding(get: { historyCapacityDraft }, set: {
-                    historyCapacityDraft = $0; historyCapacityMessage = nil
-                }))
-                    .textFieldStyle(.roundedBorder).multilineTextAlignment(.trailing).frame(width: 64)
-                    .onSubmit(saveHistoryCapacity)
-                Text("条原文").foregroundColor(.secondary)
-                Stepper("历史保留数量", value: Binding(get: {
-                    Int(historyCapacityDraft) ?? TranslationHistorySettings.capacity()
-                }, set: { historyCapacityDraft = String($0); historyCapacityMessage = nil }),
-                    in: TranslationHistorySettings.capacityRange).labelsHidden().fixedSize()
-            }
-            helpText("默认 20 条，可设为 0–100 条；0 表示不保留。同一原文的不同翻译方式合为一条，列表显示最后选择的方式。")
-            helpText("在线词典、系统词典与 AI 保存完整结果，MDX 只保存词条引用。历史结果内容上限为 128 MB，超出总量上限时移除较早的原文及其全部结果；同一原文最多保留 36 种方式、32 MB 结果，超出时移除较早方式的结果。")
-            Divider()
-            HStack {
-                Text("会话词典缓存")
-                Spacer()
-                TextField("缓存数量", text: $cacheCapacityDraft)
-                    .textFieldStyle(.roundedBorder).multilineTextAlignment(.trailing).frame(width: 64)
-                    .onSubmit(saveHistoryCapacity)
-                Stepper("缓存数量", value: Binding(get: {
-                    Int(cacheCapacityDraft) ?? LookupCacheSettings.capacity(in: .standard)
-                }, set: { cacheCapacityDraft = String($0) }), in: LookupCacheSettings.capacityRange)
-                    .labelsHidden().fixedSize()
-            }
-            helpText("缓存只用于加快当前会话的重复查询，范围 0–100 条，同时受 8 MB 内容上限限制，不影响历史保留数量。")
-        }
-    }
-
-    private func saveHistoryCapacity() {
-        guard let count = Int(historyCapacityDraft.trimmingCharacters(in: .whitespacesAndNewlines)),
-              TranslationHistorySettings.capacityRange.contains(count),
-              let cache = Int(cacheCapacityDraft.trimmingCharacters(in: .whitespacesAndNewlines)),
-              LookupCacheSettings.capacityRange.contains(cache) else {
-            historyCapacityMessage = "请输入 0–100 之间的整数。"; return
-        }
-        cacheCapacity = cache; cacheCapacityDraft = String(cache)
-        UserDefaults.standard.set(count, forKey: TranslationHistorySettings.capacityKey)
-        historyCapacityDraft = String(count)
-        historyCapacityMessage = "已保存。"
-        NotificationCenter.default.post(name: TranslationHistorySettings.changed, object: nil)
     }
 
     private func captureMethodSettings(_ method: CaptureMethod) -> some View {
