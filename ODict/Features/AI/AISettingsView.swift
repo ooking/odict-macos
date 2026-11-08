@@ -51,7 +51,7 @@ struct AISettingsView: View {
                 }
                 .disabled(!model.loaded || model.profiles.count >= AISettingsStore.maximumProfiles)
             }
-            help("查询使用默认接口。添加、编辑、删除或更换默认后，点击底部保存生效。")
+            help("查询使用默认接口。添加、编辑、删除或更换默认后，点击底部「保存所有更改」生效。")
             serviceTable
             if model.isLoading {
                 HStack { ProgressView().controlSize(.small); help("正在读取钥匙串…") }
@@ -156,14 +156,12 @@ struct AISettingsView: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 HStack {
-                    help("完成编辑后，回到列表保存所有更改。")
+                    help("保存后立即生效，包括列表中其他未保存的更改。")
                     Spacer()
                     Button("取消") { model.cancelEditingProfile(); showsEditor = false }
                         .keyboardShortcut(.cancelAction)
-                    Button("完成") {
-                        if model.finishEditingProfile() { showsEditor = false }
-                    }
-                    .keyboardShortcut(.defaultAction).disabled(!model.loaded || model.isLoading)
+                    Button("保存") { saveAndClose() }
+                        .keyboardShortcut(.defaultAction).disabled(!model.loaded || model.isLoading)
                 }
             }
         }
@@ -248,13 +246,21 @@ struct AISettingsView: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
             HStack {
-                help(model.hasChanges ? "有未保存的更改 · 保存后统一生效" : "更改保存后统一生效")
+                help(model.hasChanges ? "有未保存的更改。" : SettingsSaveHint.manual)
                 Spacer()
                 if model.isSaving { ProgressView().controlSize(.small) }
-                Button(model.isSaving ? "正在保存…" : "保存所有更改", action: model.save)
-                    .keyboardShortcut(.defaultAction).disabled(!model.loaded || model.isSaving)
+                Button(model.isSaving ? "正在保存…" : "保存所有更改") { model.save() }
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(!model.loaded || model.isSaving || !model.hasChanges)
             }
         }
+    }
+    /// The editor is part of the same explicit-save page: one click commits the
+    /// staged profile together with every other pending change, then closes.
+    private func saveAndClose() {
+        guard model.finishEditingProfile() else { return }
+        model.save()
+        showsEditor = false
     }
     @ViewBuilder private var verificationFeedback: some View {
         switch model.verificationState {
@@ -266,7 +272,7 @@ struct AISettingsView: View {
             VStack(alignment: .leading, spacing: 6) {
                 Label("连接成功，模型已返回有效结果。", systemImage: "checkmark.circle.fill")
                     .foregroundColor(.green)
-                help("验证不会保存配置，请点击「保存所有更改」使修改生效。")
+                help("验证不会保存配置；点「保存」后生效。")
             }.font(AppTypography.secondary)
         case .failure(let reason):
             Label("验证失败：" + reason, systemImage: "exclamationmark.circle.fill")

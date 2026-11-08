@@ -57,7 +57,7 @@ struct AppearanceSettingsView: View {
             }
         } actions: {
             HStack {
-                note("更改自动保存并生效。")
+                note(SettingsSaveHint.automatic)
                 Spacer()
                 Button("恢复默认") {
                     store.update { $0 = .defaults }

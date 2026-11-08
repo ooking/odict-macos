@@ -58,6 +58,9 @@ struct SettingsView: View {
     @State private var showCaptureAuthorization = false
     @State private var authorizationMethod: CaptureMethod?
     @State private var pendingAuthorization: Set<CaptureMethod> = []
+    // The AI page is the only page that needs an explicit save, so only it can
+    // hold unsaved changes; the sidebar marks it until they are saved or dropped.
+    @State private var aiHasChanges = false
 
     var body: some View {
         HStack(spacing: 0) {
@@ -76,7 +79,6 @@ struct SettingsView: View {
         }
         .font(AppTypography.body)
         .frame(minWidth: 760, minHeight: 480)
-        .onAppear { refreshPermissions() }
         .alert("\(authorizationMethod?.title ?? "取词")需要\(authorizationMethod?.permissionTitle ?? "系统")权限",
                isPresented: $showCaptureAuthorization, presenting: authorizationMethod) { method in
             Button("前往授权") {
@@ -89,6 +91,11 @@ struct SettingsView: View {
         }
         .onChange(of: hoverEnabled) { _ in notifyHoverPreferenceChanged() }
         .onChange(of: hoverTrigger) { _ in notifyHoverPreferenceChanged() }
+        .onReceive(model.ai.$hasChanges) { aiHasChanges = $0 }
+        .onAppear {
+            aiHasChanges = model.ai.hasChanges
+            refreshPermissions()
+        }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             refreshPermissions()
         }
@@ -118,6 +125,12 @@ struct SettingsView: View {
                 Image(systemName: item.icon).font(.system(size: 17, weight: .medium)).frame(width: 22)
                 Text(item.rawValue).font(AppTypography.navigation)
                 Spacer(minLength: 0)
+                if hasUnsavedChanges(item) {
+                    Circle()
+                        .fill(model.category == item ? Color.white : Color.accentColor)
+                        .frame(width: 7, height: 7)
+                        .accessibilityHidden(true)
+                }
             }
             .padding(.horizontal, 12).padding(.vertical, 12)
             .foregroundColor(model.category == item ? .white : .primary)
@@ -127,6 +140,11 @@ struct SettingsView: View {
         }
         .buttonStyle(.plain)
         .accessibilityAddTraits(model.category == item ? .isSelected : [])
+        .accessibilityValue(hasUnsavedChanges(item) ? "有未保存的更改" : "")
+    }
+
+    private func hasUnsavedChanges(_ item: SettingsCategory) -> Bool {
+        item == .ai && aiHasChanges
     }
 
     @ViewBuilder private var categoryContent: some View {
@@ -160,7 +178,7 @@ struct SettingsView: View {
                 helpText("主界面与取词窗口共用当前翻译方式，应用重启后恢复自动选择翻译方式。")
                 Divider()
                 shortcutRow("唤出 / 收起词典", name: .toggleDictionary)
-                helpText("设置自动保存。点击快捷键框后按组合键，按删除键清除。")
+                helpText(SettingsSaveHint.automatic + "点击快捷键框后按组合键，按删除键清除。")
             }
         }
     }

@@ -51,6 +51,9 @@ final class AISettingsModel: ObservableObject {
     private var verification: Task<Void, Never>?
     private var revision = UUID()
     private var verificationRevision = UUID()
+    // One-shot callbacks for callers that must react once the save settles,
+    // such as the settings window's close-with-unsaved-changes flow.
+    private var saveCompletions: [(Bool) -> Void] = []
 
     init(client: AIQueryServing = AIClient(),
          loadSettings: @escaping () async throws -> AISavedSettings = { try await AISettingsStore.load() },
@@ -105,12 +108,23 @@ final class AISettingsModel: ObservableObject {
         return AISavedSettings(configuration: value, key: secret)
     }
 
-    func save() {
-        guard loaded, !isSaving else { return }
+    func save(completion: ((Bool) -> Void)? = nil) {
+        guard loaded else { completion?(false); return }
+        if isSaving {
+            // A save is already running: report its result rather than dropping
+            // the request (the settings window can be closed during a save).
+            if let completion { saveCompletions.append(completion) }
+            return
+        }
+        if let completion { saveCompletions.append(completion) }
         cancelModels(); cancelVerification(clearFeedback: true)
         succeeded = false; message = nil
         let saved: AISavedSettings
-        do { saved = try draft() } catch { message = "「\(selectedName)」：" + error.localizedDescription; return }
+        do { saved = try draft() } catch {
+            message = "「\(selectedName)」：" + error.localizedDescription
+            finishSave(success: false)
+            return
+        }
         isSaving = true
         syncDraft()
         let editingID = selectedID
@@ -136,11 +150,19 @@ final class AISettingsModel: ObservableObject {
                 self.hasChanges = false
                 self.isSaving = false; self.task = nil; self.succeeded = true
                 self.message = "已保存全部更改，查询使用「\(self.activeName)」。"
+                self.finishSave(success: true)
             } catch {
                 guard !Task.isCancelled, let self, self.revision == token else { return }
                 self.isSaving = false; self.task = nil; self.message = error.localizedDescription
+                self.finishSave(success: false)
             }
         }
+    }
+
+    private func finishSave(success: Bool) {
+        let completions = saveCompletions
+        saveCompletions.removeAll()
+        for completion in completions { completion(success) }
     }
 
     func verify() {
@@ -340,7 +362,7 @@ final class AISettingsModel: ObservableObject {
     }
     func close() {
         cancelVerification(clearFeedback: true); task?.cancel(); task = nil; revision = UUID()
-        cancelModels(); draftKeys.removeAll(); editorSnapshot = nil
+        cancelModels(); draftKeys.removeAll(); editorSnapshot = nil; saveCompletions.removeAll()
         let library = AISettingsStore.library
         profiles = library.profiles; selectedID = library.selectedID; activeID = library.selectedID
         shared = library.preferences

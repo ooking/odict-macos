@@ -15,6 +15,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
 
     private var window: NSWindow?
     private var model: SettingsModel?
+    private var savingBeforeClose = false
     var didSave: (() -> Void)?
     var visibilityChanged: ((Bool) -> Void)?
 
@@ -56,8 +57,47 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         releaseWindow()
     }
 
+    /// The AI page is the only page whose changes are not saved automatically.
+    /// Ask before closing instead of dropping a pending key or prompt edit.
+    func windowShouldClose(_ sender: NSWindow) -> Bool {
+        guard let model, model.ai.hasChanges else { return true }
+        guard !savingBeforeClose else { return false }
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = "有未保存的 AI 设置"
+        alert.informativeText = "AI 配置包含密钥与提示语，需要手动保存。关闭窗口会丢弃这些更改。"
+        alert.addButton(withTitle: "保存并关闭")
+        alert.addButton(withTitle: "放弃更改")
+        alert.addButton(withTitle: "取消")
+        switch alert.runModal() {
+        case .alertFirstButtonReturn:
+            savingBeforeClose = true
+            model.ai.save { [weak self] success in
+                guard let self else { return }
+                self.savingBeforeClose = false
+                if success { self.window?.close() }
+                else { self.presentSaveFailure() }
+            }
+            return false
+        case .alertSecondButtonReturn:
+            return true
+        default:
+            return false
+        }
+    }
+
+    private func presentSaveFailure() {
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = "无法保存 AI 设置"
+        alert.informativeText = model?.ai.message ?? "请检查配置与钥匙串后重试。"
+        alert.addButton(withTitle: "好")
+        alert.runModal()
+    }
+
     private func releaseWindow() {
         guard window != nil else { return }
+        savingBeforeClose = false
         model?.close()
         window?.delegate = nil
         window = nil

@@ -148,7 +148,7 @@ struct LocalDictionarySettingsView: View {
             Text("MDX 词典").font(AppTypography.section)
             Text("支持 MDX 2.0 词典，可搭配 MDD 图片、音频资源包。")
                 .font(AppTypography.secondary).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
-            Text("设置自动保存。整体查询顺序与来源开关请前往「一般设置」。下面的 MDX 按从上到下的顺序查询，命中后停止；未命中继续使用一般设置中的下一个来源。")
+            Text(SettingsSaveHint.automatic + "整体查询顺序与来源开关请前往「一般设置」。下面的 MDX 按从上到下的顺序查询，命中后停止；未命中继续使用一般设置中的下一个来源。")
                 .font(AppTypography.secondary).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
             ForEach(Array(model.dictionaries.enumerated()), id: \.element.id) { index, dictionary in
                 VStack(alignment: .leading, spacing: 6) {

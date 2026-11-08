@@ -1,6 +1,9 @@
+import AppKit
 import SwiftUI
 
 struct GeneralSettingsView: View {
+    private enum CapacityField: Hashable { case history, cache }
+
     @AppStorage(CaptureWindowSettings.closesOnOutsideClickKey) private var closesOnOutsideClick = false
     @AppStorage(CaptureWindowSettings.fitsContentHeightKey) private var fitsContentHeight = false
     @AppStorage(CaptureWindowSettings.maximumHeightKey) private var maximumHeight = CaptureWindowSettings.defaultMaximumHeight
@@ -13,14 +16,14 @@ struct GeneralSettingsView: View {
     @State private var cacheCapacityDraft = String(LookupCacheSettings.capacity(in: .standard))
     @State private var historyCapacityDraft = String(TranslationHistorySettings.capacity())
     @State private var historyCapacityMessage: String?
+    @State private var cacheCapacityMessage: String?
+    @FocusState private var focusedCapacityField: CapacityField?
     var body: some View {
         SettingsPage {
             orderSettings
             fallbackSettings
             historySettings
             captureWindowSettings
-        } actions: {
-            historyCapacityActions
         }
         .task(id: refreshID) { await refreshAvailability() }
         .onReceive(NotificationCenter.default.publisher(for: LocalDictionaryStore.changed)) { _ in
@@ -32,6 +35,14 @@ struct GeneralSettingsView: View {
         }
         .onChange(of: cacheCapacity) { _ in
             NotificationCenter.default.post(name: LookupCacheSettings.changed, object: nil)
+        }
+        // Capacity fields commit when they lose focus, on Return, and on the way
+        // out, so the page never needs a save button and a typed value is not
+        // dropped when the window closes while a field still has focus.
+        .onChange(of: focusedCapacityField) { _ in commitCapacityFields() }
+        .onDisappear { commitCapacityFields() }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.willCloseNotification)) { _ in
+            commitCapacityFields()
         }
     }
 
@@ -58,7 +69,7 @@ struct GeneralSettingsView: View {
                 .help(availabilityHint(option.source))
                 .padding(10).background(Color.primary.opacity(0.035)).cornerRadius(8)
             }
-            Text("自动保存，下次查询生效。系统词典开关与「本地词典」页同步，MDX 顺序在「本地词典」调整；未配置的来源不可启用。")
+            Text(SettingsSaveHint.automatic + "下次查询生效。系统词典开关与「本地词典」页同步，MDX 顺序在「本地词典」调整；未配置的来源不可启用。")
                 .font(AppTypography.secondary).foregroundColor(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
         }
@@ -91,14 +102,16 @@ struct GeneralSettingsView: View {
                     historyCapacityDraft = $0; historyCapacityMessage = nil
                 }))
                     .textFieldStyle(.roundedBorder).multilineTextAlignment(.trailing).frame(width: 64)
-                    .onSubmit(saveHistoryCapacity)
+                    .focused($focusedCapacityField, equals: .history)
+                    .onSubmit { commitCapacityFields() }
                 Text("条原文").foregroundColor(.secondary)
                 Stepper("历史保留数量", value: Binding(get: {
                     Int(historyCapacityDraft) ?? TranslationHistorySettings.capacity()
-                }, set: { historyCapacityDraft = String($0); historyCapacityMessage = nil }),
+                }, set: { historyCapacityDraft = String($0); historyCapacityMessage = nil; commitHistoryCapacity() }),
                     in: TranslationHistorySettings.capacityRange).labelsHidden().fixedSize()
             }
-            Text("默认 20 条，范围 0–100，0 表示不保留。同一原文的多种方式合为一条。")
+            if let message = historyCapacityMessage { capacityMessage(message) }
+            Text(SettingsSaveHint.automatic + "默认 20 条，范围 0–100，0 表示不保留；同一原文的多种方式合为一条。")
                 .font(AppTypography.secondary).foregroundColor(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
             Text("在线、系统与 AI 保存完整结果，MDX 只保存引用。总内容上限 128 MB，超出后移除较早原文及其结果；同一原文最多 36 种方式、32 MB。")
@@ -108,14 +121,19 @@ struct GeneralSettingsView: View {
             HStack {
                 Text("会话词典缓存")
                 Spacer()
-                TextField("缓存数量", text: $cacheCapacityDraft)
+                TextField("缓存数量", text: Binding(get: { cacheCapacityDraft }, set: {
+                    cacheCapacityDraft = $0; cacheCapacityMessage = nil
+                }))
                     .textFieldStyle(.roundedBorder).multilineTextAlignment(.trailing).frame(width: 64)
-                    .onSubmit(saveHistoryCapacity)
+                    .focused($focusedCapacityField, equals: .cache)
+                    .onSubmit { commitCapacityFields() }
                 Stepper("缓存数量", value: Binding(get: {
                     Int(cacheCapacityDraft) ?? LookupCacheSettings.capacity(in: .standard)
-                }, set: { cacheCapacityDraft = String($0) }), in: LookupCacheSettings.capacityRange)
+                }, set: { cacheCapacityDraft = String($0); cacheCapacityMessage = nil; commitCacheCapacity() }),
+                    in: LookupCacheSettings.capacityRange)
                     .labelsHidden().fixedSize()
             }
+            if let message = cacheCapacityMessage { capacityMessage(message) }
             Text("用于加速本次会话的重复查询，范围 0–100 条，上限 8 MB，不影响历史保留数量。")
                 .font(AppTypography.secondary).foregroundColor(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -125,32 +143,44 @@ struct GeneralSettingsView: View {
         .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Color.primary.opacity(0.08)))
     }
 
-    private var historyCapacityActions: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            if let message = historyCapacityMessage {
-                Text(message).font(AppTypography.secondary).foregroundColor(.secondary)
-            }
-            HStack {
-                Text("历史与缓存修改后需保存。")
-                    .font(AppTypography.secondary).foregroundColor(.secondary)
-                Spacer()
-                Button("保存", action: saveHistoryCapacity).keyboardShortcut(.defaultAction)
-            }
-        }
+    private func capacityMessage(_ message: String) -> some View {
+        Text(message).font(AppTypography.caption).foregroundColor(.red)
+            .fixedSize(horizontal: false, vertical: true)
     }
 
-    private func saveHistoryCapacity() {
+    /// Numeric fields commit on Return, on focus loss, and when the page goes
+    /// away. Only committed values are written, so intermediate text such as
+    /// "1" while typing "15" can never trim the saved history.
+    private func commitCapacityFields() {
+        commitHistoryCapacity()
+        commitCacheCapacity()
+    }
+
+    private func commitHistoryCapacity() {
         guard let count = Int(historyCapacityDraft.trimmingCharacters(in: .whitespacesAndNewlines)),
-              TranslationHistorySettings.capacityRange.contains(count),
-              let cache = Int(cacheCapacityDraft.trimmingCharacters(in: .whitespacesAndNewlines)),
-              LookupCacheSettings.capacityRange.contains(cache) else {
-            historyCapacityMessage = "请输入 0–100 的整数。"; return
+              TranslationHistorySettings.capacityRange.contains(count) else {
+            historyCapacityMessage = "请输入 0–100 的整数。"
+            historyCapacityDraft = String(TranslationHistorySettings.capacity())
+            return
         }
-        cacheCapacity = cache; cacheCapacityDraft = String(cache)
-        UserDefaults.standard.set(count, forKey: TranslationHistorySettings.capacityKey)
+        historyCapacityMessage = nil
         historyCapacityDraft = String(count)
-        historyCapacityMessage = "已保存。"
+        guard count != TranslationHistorySettings.capacity() else { return }
+        UserDefaults.standard.set(count, forKey: TranslationHistorySettings.capacityKey)
         NotificationCenter.default.post(name: TranslationHistorySettings.changed, object: nil)
+    }
+
+    private func commitCacheCapacity() {
+        guard let count = Int(cacheCapacityDraft.trimmingCharacters(in: .whitespacesAndNewlines)),
+              LookupCacheSettings.capacityRange.contains(count) else {
+            cacheCapacityMessage = "请输入 0–100 的整数。"
+            cacheCapacityDraft = String(LookupCacheSettings.capacity(in: .standard))
+            return
+        }
+        cacheCapacityMessage = nil
+        cacheCapacityDraft = String(count)
+        guard count != LookupCacheSettings.capacity(in: .standard) else { return }
+        cacheCapacity = count
     }
 
     private var captureWindowSettings: some View {

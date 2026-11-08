@@ -21,7 +21,7 @@ struct PronunciationSettingsView: View {
             VStack(alignment: .leading, spacing: 8) {
                 if let message = message { Text(message).foregroundColor(.red) }
                 HStack {
-                    Text("列表中的更改自动保存。")
+                    Text(SettingsSaveHint.automatic)
                         .font(AppTypography.secondary).foregroundColor(.secondary)
                     Spacer()
                     Button("添加来源") { draft = store.newSource() }
