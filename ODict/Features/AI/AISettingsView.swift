@@ -15,7 +15,10 @@ struct AISettingsView: View {
         .textFieldStyle(.roundedBorder)
         .disabled(model.isSaving || model.isLoading)
         .onAppear { model.load() }
-        .onDisappear { showsKey = false; model.cancelVerification(); model.cancelModels() }
+        .onDisappear {
+            showsKey = false; model.cancelVerification(); model.cancelModels()
+            model.clearFeedback()
+        }
         .onChange(of: model.selectedID) { _ in showsKey = false }
         .sheet(isPresented: $showsEditor, onDismiss: model.cancelEditingProfile) {
             profileEditor
@@ -51,8 +54,9 @@ struct AISettingsView: View {
                 }
                 .disabled(!model.loaded || model.profiles.count >= AISettingsStore.maximumProfiles)
             }
-            help("查询使用默认接口。添加、编辑、删除或更换默认后，点击底部「保存所有更改」生效。")
+            help("查询使用默认接口。列表中的更改需点击底部「保存所有更改」后生效；编辑接口时在弹窗内点「保存」即生效。")
             serviceTable
+                .disabled(!model.loaded)
             if model.isLoading {
                 HStack { ProgressView().controlSize(.small); help("正在读取钥匙串…") }
             } else if !model.loaded {
@@ -156,7 +160,7 @@ struct AISettingsView: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 HStack {
-                    help("保存后立即生效，包括列表中其他未保存的更改。")
+                    help("保存后立即生效并关闭，同时保存列表中的其他更改。")
                     Spacer()
                     Button("取消") { model.cancelEditingProfile(); showsEditor = false }
                         .keyboardShortcut(.cancelAction)
@@ -236,6 +240,9 @@ struct AISettingsView: View {
                 }.padding(.top, 12)
             }.font(AppTypography.secondary)
         }
+        // Shared preferences can only be persisted together with the selected
+        // service, so they stay disabled until the keychain read succeeds.
+        .disabled(!model.loaded)
     }
 
     private var settingsActions: some View {
@@ -258,6 +265,10 @@ struct AISettingsView: View {
     /// The editor is part of the same explicit-save page: one click commits the
     /// staged profile together with every other pending change, then closes.
     private func saveAndClose() {
+        guard model.hasChanges else {
+            model.cancelEditingProfile(); showsEditor = false
+            return
+        }
         guard model.finishEditingProfile() else { return }
         model.save()
         showsEditor = false

@@ -10,7 +10,7 @@ final class TranslationHistoryModel: ObservableObject {
     @Published private(set) var isLoading = false
     private let store: TranslationHistoryStore
     private enum Operation {
-        case save(TranslationHistoryRecord), select(String, TranslationMethod), clear, trim
+        case save(TranslationHistoryRecord), select(String, TranslationMethod), clear
     }
     private struct Pending { let id = UUID(); let operation: Operation; let cost: Int }
     private var pending: [Pending] = []
@@ -71,8 +71,14 @@ final class TranslationHistoryModel: ObservableObject {
         enqueue(.clear)
     }
     func settingsChanged() {
-        guard !pending.contains(where: { if case .trim = $0.operation { return true }; return false }) else { return }
-        enqueue(.trim)
+        // Apply a committed capacity change to the visible list right away, but
+        // let the store drop the older files on its next write or the next
+        // launch. Auto-saved numeric fields can briefly hold a half-typed value,
+        // so deleting immediately would make an interrupted edit impossible to
+        // correct.
+        let capacity = TranslationHistorySettings.capacity()
+        guard groups.count > capacity else { return }
+        groups = Array(groups.prefix(capacity))
     }
     private var activeID: UUID?
     private func enqueue(_ operation: Operation, cost: Int = 0) {
@@ -91,7 +97,6 @@ final class TranslationHistoryModel: ObservableObject {
                     case .save(let record): rows = try await store.save(record)
                     case .select(let source, let method): rows = try await store.select(source: source, method: method)
                     case .clear: rows = try await store.clear()
-                    case .trim: rows = try await store.trim()
                     }
                     guard let self else { break }
                     self.pending.removeAll { $0.id == item.id }

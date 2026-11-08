@@ -55,6 +55,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 alert.addButton(withTitle: "仍然退出")
                 shouldQuit = alert.runModal() == .alertSecondButtonReturn
             }
+            if shouldQuit {
+                shouldQuit = await coordinator.prepareSettingsForTermination()
+            }
             if !shouldQuit { coordinator.cancelTerminationPreparation() }
             self.awaitingHistorySave = false
             sender.reply(toApplicationShouldTerminate: shouldQuit)

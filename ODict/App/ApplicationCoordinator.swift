@@ -260,6 +260,12 @@ final class ApplicationCoordinator: NSObject {
         return await model.translationHistory.flush()
     }
 
+    /// The settings window's close confirmation is bypassed when the app quits,
+    /// so ask about the one page that needs an explicit save before terminating.
+    func prepareSettingsForTermination() async -> Bool {
+        await settings.confirmUnsavedAIChangesForTermination()
+    }
+
     func cancelTerminationPreparation() {
         isStopping = false
         model.ai.cancelTerminationPreparation()

@@ -8,6 +8,14 @@ enum SettingsSaveHint {
     static let manual = "更改需手动保存。"
 }
 
+extension Notification.Name {
+    /// Posted by SettingsWindowController just before it releases the settings
+    /// window, while the page views still exist, so drafts can be flushed. Kept
+    /// separate from NSWindow.willCloseNotification, which fires for every window
+    /// in the app.
+    static let settingsWindowWillRelease = Notification.Name("ODictSettingsWindowWillRelease")
+}
+
 @MainActor
 final class SettingsModel: ObservableObject {
     @Published var category = SettingsCategory.general

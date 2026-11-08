@@ -109,7 +109,12 @@ final class AISettingsModel: ObservableObject {
     }
 
     func save(completion: ((Bool) -> Void)? = nil) {
-        guard loaded else { completion?(false); return }
+        guard loaded else {
+            succeeded = false
+            message = "尚未读取钥匙串，请先读取钥匙串后重试。"
+            completion?(false)
+            return
+        }
         if isSaving {
             // A save is already running: report its result rather than dropping
             // the request (the settings window can be closed during a save).
@@ -225,7 +230,9 @@ final class AISettingsModel: ObservableObject {
         }
     }
     func cancelEditingProfile() {
-        guard let snapshot = editorSnapshot else { return }
+        // Never cancel an in-flight save: the editor sheet closes right after the
+        // save starts, so the draft reverting must not race the keychain write.
+        guard !isSaving, let snapshot = editorSnapshot else { return }
         cancelModels(); cancelVerification(clearFeedback: true)
         task?.cancel(); task = nil; revision = UUID()
         profiles = snapshot.profiles; selectedID = snapshot.selectedID
@@ -351,6 +358,11 @@ final class AISettingsModel: ObservableObject {
     private func edited(markChanges: Bool = true) {
         if markChanges { hasChanges = true }
         cancelVerification(clearFeedback: true)
+        message = nil; succeeded = false
+    }
+    /// Removes page-scoped feedback (for example a previous save result) when the
+    /// page is left, so returning to it shows the current state instead.
+    func clearFeedback() {
         message = nil; succeeded = false
     }
     func cancelVerification(clearFeedback: Bool = false) {

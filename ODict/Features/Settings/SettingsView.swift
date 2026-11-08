@@ -141,6 +141,7 @@ struct SettingsView: View {
         .buttonStyle(.plain)
         .accessibilityAddTraits(model.category == item ? .isSelected : [])
         .accessibilityValue(hasUnsavedChanges(item) ? "有未保存的更改" : "")
+        .help(hasUnsavedChanges(item) ? "有未保存的更改" : "")
     }
 
     private func hasUnsavedChanges(_ item: SettingsCategory) -> Bool {

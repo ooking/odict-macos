@@ -62,27 +62,75 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
     func windowShouldClose(_ sender: NSWindow) -> Bool {
         guard let model, model.ai.hasChanges else { return true }
         guard !savingBeforeClose else { return false }
+        if model.ai.isSaving {
+            // A save is already running: close once it settles instead of
+            // offering a decision that could cancel a keychain write halfway.
+            savingBeforeClose = true
+            model.ai.save { [weak self] success in self?.finishPendingClose(success) }
+            return false
+        }
         let alert = NSAlert()
         alert.alertStyle = .warning
         alert.messageText = "有未保存的 AI 设置"
-        alert.informativeText = "AI 配置包含密钥与提示语，需要手动保存。关闭窗口会丢弃这些更改。"
+        alert.informativeText = "其他设置页的更改已自动保存。AI 配置包含密钥与提示语，需要手动保存；关闭窗口会丢弃这些更改。"
         alert.addButton(withTitle: "保存并关闭")
         alert.addButton(withTitle: "放弃更改")
         alert.addButton(withTitle: "取消")
         switch alert.runModal() {
         case .alertFirstButtonReturn:
             savingBeforeClose = true
-            model.ai.save { [weak self] success in
-                guard let self else { return }
-                self.savingBeforeClose = false
-                if success { self.window?.close() }
-                else { self.presentSaveFailure() }
-            }
+            model.ai.save { [weak self] success in self?.finishPendingClose(success) }
             return false
         case .alertSecondButtonReturn:
             return true
         default:
             return false
+        }
+    }
+
+    /// App termination closes windows without consulting `windowShouldClose`, so
+    /// the same save/discard/cancel decision is offered explicitly instead of
+    /// silently dropping the AI changes.
+    func confirmUnsavedAIChangesForTermination() async -> Bool {
+        guard let model, model.ai.hasChanges else { return true }
+        if model.ai.isSaving {
+            let success = await saveForTermination(model)
+            if !success { presentSaveFailure() }
+            return success
+        }
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = "有未保存的 AI 设置"
+        alert.informativeText = "其他设置页的更改已自动保存。AI 配置包含密钥与提示语，需要手动保存；退出应用会丢弃这些更改。"
+        alert.addButton(withTitle: "保存并退出")
+        alert.addButton(withTitle: "放弃更改")
+        alert.addButton(withTitle: "取消")
+        switch alert.runModal() {
+        case .alertFirstButtonReturn:
+            let success = await saveForTermination(model)
+            if !success { presentSaveFailure() }
+            return success
+        case .alertSecondButtonReturn:
+            return true
+        default:
+            return false
+        }
+    }
+
+    private func saveForTermination(_ model: SettingsModel) async -> Bool {
+        await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
+            model.ai.save { continuation.resume(returning: $0) }
+        }
+    }
+
+    private func finishPendingClose(_ success: Bool) {
+        guard savingBeforeClose else { return }
+        savingBeforeClose = false
+        // Defer one main-actor hop: a synchronous validation failure must not
+        // present a modal alert from inside windowShouldClose.
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            if success { self.window?.close() } else { self.presentSaveFailure() }
         }
     }
 
@@ -98,6 +146,8 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
     private func releaseWindow() {
         guard window != nil else { return }
         savingBeforeClose = false
+        // Flush page drafts while the hosting view still exists.
+        NotificationCenter.default.post(name: .settingsWindowWillRelease, object: nil)
         model?.close()
         window?.delegate = nil
         window = nil

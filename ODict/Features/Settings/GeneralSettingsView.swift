@@ -1,9 +1,6 @@
-import AppKit
 import SwiftUI
 
 struct GeneralSettingsView: View {
-    private enum CapacityField: Hashable { case history, cache }
-
     @AppStorage(CaptureWindowSettings.closesOnOutsideClickKey) private var closesOnOutsideClick = false
     @AppStorage(CaptureWindowSettings.fitsContentHeightKey) private var fitsContentHeight = false
     @AppStorage(CaptureWindowSettings.maximumHeightKey) private var maximumHeight = CaptureWindowSettings.defaultMaximumHeight
@@ -17,7 +14,6 @@ struct GeneralSettingsView: View {
     @State private var historyCapacityDraft = String(TranslationHistorySettings.capacity())
     @State private var historyCapacityMessage: String?
     @State private var cacheCapacityMessage: String?
-    @FocusState private var focusedCapacityField: CapacityField?
     var body: some View {
         SettingsPage {
             orderSettings
@@ -36,12 +32,12 @@ struct GeneralSettingsView: View {
         .onChange(of: cacheCapacity) { _ in
             NotificationCenter.default.post(name: LookupCacheSettings.changed, object: nil)
         }
-        // Capacity fields commit when they lose focus, on Return, and on the way
-        // out, so the page never needs a save button and a typed value is not
-        // dropped when the window closes while a field still has focus.
-        .onChange(of: focusedCapacityField) { _ in commitCapacityFields() }
+        // Drafts persist on Return, on Stepper changes, and when the page goes
+        // away, so the page needs no save button. They are deliberately not
+        // committed on every keystroke or focus change: the value is written
+        // once at the end of editing instead of once per character.
         .onDisappear { commitCapacityFields() }
-        .onReceive(NotificationCenter.default.publisher(for: NSWindow.willCloseNotification)) { _ in
+        .onReceive(NotificationCenter.default.publisher(for: .settingsWindowWillRelease)) { _ in
             commitCapacityFields()
         }
     }
@@ -102,7 +98,6 @@ struct GeneralSettingsView: View {
                     historyCapacityDraft = $0; historyCapacityMessage = nil
                 }))
                     .textFieldStyle(.roundedBorder).multilineTextAlignment(.trailing).frame(width: 64)
-                    .focused($focusedCapacityField, equals: .history)
                     .onSubmit { commitCapacityFields() }
                 Text("条原文").foregroundColor(.secondary)
                 Stepper("历史保留数量", value: Binding(get: {
@@ -125,7 +120,6 @@ struct GeneralSettingsView: View {
                     cacheCapacityDraft = $0; cacheCapacityMessage = nil
                 }))
                     .textFieldStyle(.roundedBorder).multilineTextAlignment(.trailing).frame(width: 64)
-                    .focused($focusedCapacityField, equals: .cache)
                     .onSubmit { commitCapacityFields() }
                 Stepper("缓存数量", value: Binding(get: {
                     Int(cacheCapacityDraft) ?? LookupCacheSettings.capacity(in: .standard)
@@ -148,9 +142,12 @@ struct GeneralSettingsView: View {
             .fixedSize(horizontal: false, vertical: true)
     }
 
-    /// Numeric fields commit on Return, on focus loss, and when the page goes
-    /// away. Only committed values are written, so intermediate text such as
-    /// "1" while typing "15" can never trim the saved history.
+    /// Numeric fields are committed with a valid value at the end of editing
+    /// (Return, Stepper, leaving the page, or releasing the settings window).
+    /// Invalid text is reverted with an inline message. A smaller history
+    /// capacity hides older records immediately but only prunes their files on
+    /// the next history write or launch, leaving room to correct an interrupted
+    /// edit before anything is deleted.
     private func commitCapacityFields() {
         commitHistoryCapacity()
         commitCacheCapacity()
