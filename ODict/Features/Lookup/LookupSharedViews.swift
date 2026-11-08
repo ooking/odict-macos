@@ -23,9 +23,9 @@ struct LookupFooter<Trailing: View>: View {
             Spacer().allowsHitTesting(false)
             PronunciationButton(text: model.query, owner: model.pronunciationOwner)
             if showsCaptureTools {
-                CaptureToolTipIcon(method: .selection, icon: "text.cursor", action: captureSelection)
-                CaptureToolTipIcon(method: .screenshot, icon: "viewfinder", action: captureScreenshot)
-                CaptureToolTipIcon(method: .hover, icon: "cursorarrow.rays")
+                CaptureToolTipIcon(method: .selection, icon: "text.cursor", openSettings: openSettings, action: captureSelection)
+                CaptureToolTipIcon(method: .screenshot, icon: "viewfinder", openSettings: openSettings, action: captureScreenshot)
+                CaptureToolTipIcon(method: .hover, icon: "cursorarrow.rays", openSettings: openSettings)
                 Button(action: model.mode == .ai ? openAISettings : openSettings) {
                     Image(systemName: "gearshape").font(.system(size: 14))
                         .frame(width: 28, height: 28).contentShape(Rectangle())
@@ -41,33 +41,38 @@ struct LookupFooter<Trailing: View>: View {
 
 }
 
-/// A passive guide for hover lookup; only explicit capture tools receive actions.
+/// Each guide shares its opt-in with settings; only explicit capture tools receive actions.
 /// Pending tooltip work is bounded to one cancellable delay per visible icon.
 private struct CaptureToolTipIcon: View {
     let method: CaptureMethod
     let icon: String
+    let openSettings: () -> Void
     let action: (() -> Void)?
     @AppStorage private var enabled: Bool
     @AppStorage(HoverTrigger.preferenceKey) private var hoverTrigger = HoverTrigger.control.rawValue
     @State private var showsGuide = false
+    @State private var showsAuthorization = false
     @State private var pendingGuide: Task<Void, Never>?
 
-    init(method: CaptureMethod, icon: String, action: (() -> Void)? = nil) {
+    init(method: CaptureMethod, icon: String, openSettings: @escaping () -> Void, action: (() -> Void)? = nil) {
         self.method = method
         self.icon = icon
+        self.openSettings = openSettings
         self.action = action
         _enabled = AppStorage(wrappedValue: false, method.preferenceKey)
     }
 
     var body: some View {
         control
-            .foregroundColor(enabled ? Color.accentColor : lookupSecondaryInk)
+            .foregroundColor(enabled ? Color.accentColor : Color.gray)
             .accessibilityLabel(method.title)
-            .accessibilityValue(enabled ? "已开启" : "未开启")
+            .accessibilityValue(enabled ? "已开启" : "已关闭")
             .accessibilityHint(method == .hover ? (HoverTrigger(rawValue: hoverTrigger) ?? .control).instruction : "停留鼠标查看取词示意")
             .onHover { hovering in
-                dismissGuide()
-                guard hovering else { return }
+                cancelPendingGuide()
+                // Keep the popover open while the pointer moves to its switch.
+                // Native popover dismissal handles clicks outside the guide.
+                guard hovering, !showsGuide else { return }
                 pendingGuide = Task { @MainActor in
                     do { try await Task.sleep(nanoseconds: 400_000_000) }
                     catch { return }
@@ -81,14 +86,39 @@ private struct CaptureToolTipIcon: View {
                     HStack {
                         Text(method.title).font(AppTypography.section)
                         Spacer()
-                        Text(enabled ? "已开启" : "未开启")
-                            .font(AppTypography.caption).foregroundColor(.secondary)
+                        Text(enabled ? "已开启" : "已关闭")
+                            .font(AppTypography.caption)
+                            .foregroundColor(enabled ? Color.accentColor : Color.secondary)
+                        Toggle("启用\(method.title)", isOn: enabledBinding)
+                            .labelsHidden().toggleStyle(.switch).controlSize(.small)
                     }
                     CaptureMethodGuide(method: method)
                 }
                 .padding(18).frame(width: 320)
+                .alert("\(method.title)需要\(method.permissionTitle)权限", isPresented: $showsAuthorization) {
+                    Button("前往设置") {
+                        dismissGuide()
+                        openSettings()
+                    }
+                    Button("取消", role: .cancel) { }
+                } message: {
+                    Text("请在 ODict 设置中授权并开启\(method.title)。")
+                }
             }
             .onDisappear(perform: dismissGuide)
+    }
+
+    private var enabledBinding: Binding<Bool> {
+        Binding(get: { enabled }, set: { newValue in
+            guard !newValue || method.permissionAllowed else {
+                showsAuthorization = true
+                return
+            }
+            enabled = newValue
+            if method == .hover {
+                NotificationCenter.default.post(name: HoverLookupController.preferenceChanged, object: nil)
+            }
+        })
     }
 
     @ViewBuilder private var control: some View {
@@ -108,10 +138,15 @@ private struct CaptureToolTipIcon: View {
             .frame(width: 28, height: 28).contentShape(Rectangle())
     }
 
-    private func dismissGuide() {
+    private func cancelPendingGuide() {
         pendingGuide?.cancel()
         pendingGuide = nil
+    }
+
+    private func dismissGuide() {
+        cancelPendingGuide()
         showsGuide = false
+        showsAuthorization = false
     }
 }
 
