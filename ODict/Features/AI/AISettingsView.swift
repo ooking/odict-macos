@@ -60,47 +60,39 @@ struct AISettingsView: View {
     }
 
     private var serviceTable: some View {
-        ScrollView(.horizontal) {
-            VStack(alignment: .leading, spacing: 12) {
-                HStack(spacing: 12) {
-                    Text("接口").frame(maxWidth: .infinity, alignment: .leading)
-                    Text("模型名称").frame(width: 100, alignment: .leading)
-                    Text("思考").frame(width: 44, alignment: .leading)
-                    Text("操作").frame(width: 172, alignment: .leading)
-                }.font(AppTypography.secondary).foregroundColor(.secondary)
-                Divider()
-                ForEach(model.profiles) { profile in
-                    profileRow(profile)
-                    if profile.id != model.profiles.last?.id { Divider() }
-                }
-            }.frame(minWidth: 530, maxWidth: .infinity, alignment: .leading)
+        VStack(alignment: .leading, spacing: 12) {
+            ForEach(model.profiles) { profile in
+                profileRow(profile)
+                if profile.id != model.profiles.last?.id { Divider() }
+            }
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private func profileRow(_ profile: AIServiceProfile) -> some View {
-        HStack(alignment: .center, spacing: 12) {
-            VStack(alignment: .leading, spacing: 5) {
-                HStack(spacing: 6) {
-                    Text(profile.name.isEmpty ? "未命名接口" : profile.name)
-                        .font(AppTypography.navigation).lineLimit(1)
-                    if profile.id == model.activeID {
-                        Text(model.activeID == model.savedActiveID ? "默认" : "默认 · 待保存")
-                            .font(.caption).foregroundColor(.accentColor).fixedSize()
-                    }
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 6) {
+                Text(profile.name.isEmpty ? "未命名接口" : profile.name)
+                    .font(AppTypography.navigation).lineLimit(1)
+                    .help(profile.name)
+                if profile.id == model.activeID {
+                    Text(model.activeID == model.savedActiveID ? "默认" : "默认 · 待保存")
+                        .font(.caption).foregroundColor(.accentColor).fixedSize()
                 }
-                Text(profile.configuration.address.isEmpty ? "尚未配置地址" : profile.configuration.address)
-                    .font(AppTypography.secondary).foregroundColor(.secondary)
-                    .lineLimit(2).help(profile.configuration.address)
-            }.frame(maxWidth: .infinity, alignment: .leading)
-            Text(profile.configuration.model.isEmpty ? "尚未选择" : profile.configuration.model)
-                .font(AppTypography.secondary).lineLimit(2)
-                .frame(width: 100, alignment: .leading).help(profile.configuration.model)
-            Text(profile.configuration.thinking ? "启用" : "关闭")
-                .font(AppTypography.secondary)
-                .foregroundColor(profile.configuration.thinking ? .primary : .secondary)
-                .frame(width: 44, alignment: .leading)
-                .accessibilityLabel("思考" + (profile.configuration.thinking ? "已启用" : "已关闭"))
+                Spacer(minLength: 0)
+            }
+            Text(profile.configuration.address.isEmpty ? "尚未配置地址" : profile.configuration.address)
+                .font(AppTypography.secondary).foregroundColor(.secondary)
+                .lineLimit(1).truncationMode(.middle).help(profile.configuration.address)
+            Text("模型：" + (profile.configuration.model.isEmpty ? "尚未选择" : profile.configuration.model))
+                .font(AppTypography.secondary).lineLimit(1)
+                .help(profile.configuration.model)
             HStack(spacing: 8) {
+                Text(profile.configuration.thinking ? "思考：启用" : "思考：关闭")
+                    .font(AppTypography.secondary)
+                    .foregroundColor(profile.configuration.thinking ? .primary : .secondary)
+                    .fixedSize()
+                Spacer(minLength: 8)
                 Button("编辑") {
                     isAddingProfile = false
                     model.beginEditingProfile(profile.id); showsEditor = true
@@ -111,9 +103,11 @@ struct AISettingsView: View {
                     model.setDefaultProfile(profile.id)
                     model.saveProfileChanges()
                 }
-                    .disabled(profile.id == model.activeID)
-            }.controlSize(.small).fixedSize().frame(width: 172, alignment: .leading)
-        }.padding(.vertical, 4)
+                .disabled(profile.id == model.activeID)
+            }.controlSize(.small)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.vertical, 4)
     }
 
     private var profileEditor: some View {
@@ -229,13 +223,10 @@ struct AISettingsView: View {
             }
             help("自动互译：中文译成英文，其他语言译成简体中文。")
             Divider()
-            DisclosureGroup("提示语 · 所有配置共用") {
-                VStack(alignment: .leading, spacing: 16) {
-                    prompt("单词 / 短语解释", text: sharedSetting(\.wordPrompt), defaultValue: AIConfiguration.defaultWordPrompt)
-                    prompt("句子翻译", text: sharedSetting(\.translationPrompt), defaultValue: AIConfiguration.defaultTranslationPrompt)
-                    help("每份最多 6000 字，直接返回 Markdown 结果。提示语修改后需点击底部「保存提示语」生效。")
-                }.padding(.top, 12)
-            }.font(AppTypography.secondary)
+            Text("提示语 · 所有配置共用").font(AppTypography.navigation)
+            prompt("单词 / 短语解释", text: sharedSetting(\.wordPrompt), defaultValue: AIConfiguration.defaultWordPrompt)
+            prompt("句子翻译", text: sharedSetting(\.translationPrompt), defaultValue: AIConfiguration.defaultTranslationPrompt)
+            help("每份最多 6000 字，直接返回 Markdown 结果。提示语修改后需点击底部「保存提示语」生效。")
         }
         // Shared preferences can only be persisted together with the selected
         // service, so they stay disabled until the keychain read succeeds.
@@ -304,8 +295,9 @@ struct AISettingsView: View {
     }
     /// Language selectors auto-save: mutate the shared value, then persist.
     private func autoSavingSharedSetting<Value: Equatable>(_ path: WritableKeyPath<AISharedPreferences, Value>) -> Binding<Value> {
-        Binding(get: { model.shared[keyPath: path] }, set: {
-            model.updateShared(path, value: $0)
+        Binding(get: { model.shared[keyPath: path] }, set: { value in
+            guard model.shared[keyPath: path] != value else { return }
+            model.updateShared(path, value: value)
             model.saveProfileChanges()
         })
     }

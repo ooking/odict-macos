@@ -17,6 +17,15 @@ final class AISettingsModel: ObservableObject {
     /// an auto-save that has not yet settled. Profile and language changes are
     /// saved immediately, so they do not stay dirty.
     @Published private(set) var hasChanges = false
+    // Keep service edits/save failures separate so reverting a prompt cannot
+    // clear another change that still needs to be persisted.
+    private var hasUnsavedServiceChanges = false {
+        didSet { refreshHasChanges() }
+    }
+    private func refreshHasChanges() {
+        let changed = hasUnsavedServiceChanges || hasUnsavedPrompts
+        if hasChanges != changed { hasChanges = changed }
+    }
     @Published private(set) var shared: AISharedPreferences
     var selectedName: String { profileName(selectedID) }
     var activeName: String { profileName(activeID) }
@@ -39,7 +48,7 @@ final class AISettingsModel: ObservableObject {
         let key: String
         let keys: [UUID: String]
         let loaded: Bool
-        let hasChanges: Bool
+        let hasUnsavedServiceChanges: Bool
     }
     private var editorSnapshot: EditorSnapshot?
     private var draftKeys: [UUID: String] = [:]
@@ -204,7 +213,7 @@ final class AISettingsModel: ObservableObject {
             do {
                 if let saveLibrary { try await saveLibrary(library, keys) }
                 else { try await AISettingsStore.saveLibrary(library, keys: keys) }
-                guard let self else { return }
+                guard !Task.isCancelled, let self else { return }
                 self.isSaving = false; self.saveTask = nil
                 let savedName = library.profiles.first(where: { $0.id == library.selectedID })?.name ?? ""
                 self.savedActiveID = library.selectedID
@@ -217,14 +226,15 @@ final class AISettingsModel: ObservableObject {
                 } else {
                     self.succeeded = false; self.message = nil
                 }
-                self.hasChanges = self.hasUnsavedPrompts
+                self.hasUnsavedServiceChanges = false
+                self.refreshHasChanges()
                 if self.needsSave { self.beginPersist() }
                 else { self.finishSave(success: true) }
             } catch {
-                guard let self else { return }
+                guard !Task.isCancelled, let self else { return }
                 self.isSaving = false; self.saveTask = nil
                 self.succeeded = false; self.message = error.localizedDescription
-                self.hasChanges = true
+                self.refreshHasChanges()
                 self.needsSave = false
                 self.pendingIncludesPrompts = false; self.pendingSuccessMessage = nil
                 self.finishSave(success: false)
@@ -245,7 +255,15 @@ final class AISettingsModel: ObservableObject {
         needsSave = false
         pendingIncludesPrompts = false
         pendingSuccessMessage = nil
+        hasUnsavedServiceChanges = true
         finishSave(success: false)
+    }
+
+    /// Waits for the in-flight save to settle without starting another write,
+    /// so a close/termination that lands during a save never re-persists.
+    func waitForSave(completion: @escaping (Bool) -> Void) {
+        if isSaving { saveCompletions.append(completion) }
+        else { completion(true) }
     }
 
     func verify() {
@@ -278,7 +296,7 @@ final class AISettingsModel: ObservableObject {
 
     private func snapshotEditor() {
         editorSnapshot = EditorSnapshot(profiles: profiles, selectedID: selectedID,
-            configuration: configuration, key: key, keys: draftKeys, loaded: loaded, hasChanges: hasChanges)
+            configuration: configuration, key: key, keys: draftKeys, loaded: loaded, hasUnsavedServiceChanges: hasUnsavedServiceChanges)
     }
     func beginEditingProfile(_ id: UUID) {
         guard !isSaving, !isLoading, editorSnapshot == nil,
@@ -315,13 +333,13 @@ final class AISettingsModel: ObservableObject {
         loadTask?.cancel(); loadTask = nil; revision = UUID()
         profiles = snapshot.profiles; selectedID = snapshot.selectedID
         configuration = snapshot.configuration; key = snapshot.key; draftKeys = snapshot.keys
-        loaded = snapshot.loaded; hasChanges = snapshot.hasChanges; isLoading = false
+        loaded = snapshot.loaded; hasUnsavedServiceChanges = snapshot.hasUnsavedServiceChanges; isLoading = false
         editorSnapshot = nil; message = nil; succeeded = false
     }
     func setDefaultProfile(_ id: UUID) {
         guard !isSaving, !isLoading, editorSnapshot == nil,
               profiles.contains(where: { $0.id == id }), activeID != id else { return }
-        activeID = id; hasChanges = true; message = nil; succeeded = false
+        activeID = id; hasUnsavedServiceChanges = true; message = nil; succeeded = false
     }
     func removeProfile(_ id: UUID) {
         guard !isSaving, !isLoading, editorSnapshot == nil, profiles.count > 1,
@@ -329,7 +347,7 @@ final class AISettingsModel: ObservableObject {
         if id == selectedID { removeProfile(); return }
         profiles.removeAll { $0.id == id }; draftKeys.removeValue(forKey: id)
         if activeID == id { activeID = profiles[0].id }
-        hasChanges = true; message = nil; succeeded = false
+        hasUnsavedServiceChanges = true; message = nil; succeeded = false
     }
 
     private func syncDraft() {
@@ -341,21 +359,22 @@ final class AISettingsModel: ObservableObject {
         let bounded = String(name.prefix(60))
         guard profiles[index].name != bounded else { return }
         profiles[index].name = bounded
-        hasChanges = true
+        hasUnsavedServiceChanges = true
         message = nil; succeeded = false
     }
     func updateShared<Value: Equatable>(_ path: WritableKeyPath<AISharedPreferences, Value>, value: Value) {
         guard shared[keyPath: path] != value else { return }
         let isPrompt = (path as AnyKeyPath) == \AISharedPreferences.wordPrompt
             || (path as AnyKeyPath) == \AISharedPreferences.translationPrompt
-        edited(markChanges: isPrompt)
+        edited(markChanges: !isPrompt)
         shared[keyPath: path] = value
+        refreshHasChanges()
         // Prompt edits stay drafts until 保存提示语; language selectors are
         // persisted by the view calling saveProfileChanges() right after.
     }
     func useSelectedProfile() {
         guard loaded, !isSaving, activeID != selectedID else { return }
-        activeID = selectedID; hasChanges = true
+        activeID = selectedID; hasUnsavedServiceChanges = true
         message = nil; succeeded = false
     }
     func select(_ id: UUID) {
@@ -390,12 +409,12 @@ final class AISettingsModel: ObservableObject {
         var number = profiles.count + 1
         while profiles.contains(where: { $0.name == "配置 \(number)" }) { number += 1 }
         let profile = AIServiceProfile(id: UUID(), name: "配置 \(number)", configuration: AIConfiguration())
-        profiles.append(profile); draftKeys[profile.id] = ""; hasChanges = true
+        profiles.append(profile); draftKeys[profile.id] = ""; hasUnsavedServiceChanges = true
         activate(profile.id)
     }
     func removeProfile() {
         guard loaded, !isSaving, profiles.count > 1 else { return }
-        hasChanges = true
+        hasUnsavedServiceChanges = true
         draftKeys.removeValue(forKey: selectedID)
         profiles.removeAll { $0.id == selectedID }
         if activeID == selectedID { activeID = profiles[0].id }
@@ -440,7 +459,7 @@ final class AISettingsModel: ObservableObject {
         key = value
     }
     private func edited(markChanges: Bool = true) {
-        if markChanges { hasChanges = true }
+        if markChanges { hasUnsavedServiceChanges = true }
         cancelVerification(clearFeedback: true)
         message = nil; succeeded = false
     }
@@ -467,7 +486,7 @@ final class AISettingsModel: ObservableObject {
         profiles = library.profiles; selectedID = library.selectedID; activeID = library.selectedID
         shared = library.preferences
         savedPrompts = (library.preferences.wordPrompt, library.preferences.translationPrompt)
-        savedActiveID = library.selectedID; savedActiveName = library.selected.name; hasChanges = false
+        savedActiveID = library.selectedID; savedActiveName = library.selected.name; hasUnsavedServiceChanges = false
         key = ""; loaded = false; isLoading = false; isSaving = false
     }
     deinit {
