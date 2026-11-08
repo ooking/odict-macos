@@ -93,18 +93,18 @@ struct AISettingsView: View {
                     .foregroundColor(profile.configuration.thinking ? .primary : .secondary)
                     .fixedSize()
                 Spacer(minLength: 8)
-                Button("编辑") {
+                SettingsIconButton(title: "编辑 \(profile.name)", systemImage: "pencil") {
                     isAddingProfile = false
                     model.beginEditingProfile(profile.id); showsEditor = true
                 }
-                Button("删除") { profileToDelete = profile }
+                SettingsIconButton(title: "删除 \(profile.name)", systemImage: "trash") { profileToDelete = profile }
                     .disabled(model.profiles.count <= 1)
                 Button("设为默认") {
                     model.setDefaultProfile(profile.id)
                     model.saveProfileChanges()
                 }
                 .disabled(profile.id == model.activeID)
-            }.controlSize(.small)
+            }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.vertical, 4)

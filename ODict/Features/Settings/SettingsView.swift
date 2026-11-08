@@ -353,6 +353,26 @@ struct SettingsView: View {
     }
 }
 
+/// A consistent hit area for list editing actions across settings pages.
+struct SettingsIconButton: View {
+    let title: String
+    let systemImage: String
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: systemImage)
+                .font(.system(size: 13))
+                .frame(width: 28, height: 28)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .foregroundColor(.secondary)
+        .help(title)
+        .accessibilityLabel(title)
+    }
+}
+
 /// Keeps page actions outside the scrolling region without overlays or size observers.
 /// Both regions use the available window size, including on macOS 12.
 struct SettingsPage<Content: View, Actions: View>: View {

@@ -50,10 +50,10 @@ struct PronunciationSettingsView: View {
                         save(updated)
                     })).labelsHidden().toggleStyle(.switch)
                     PronunciationTestButton(source: source)
-                    Button("编辑") { draft = source }
-                    Button { do { try store.remove(source) } catch { message = error.localizedDescription } } label: {
-                        Image(systemName: "trash")
-                    }.help("删除 \(source.name)").accessibilityLabel("删除 \(source.name)")
+                    SettingsIconButton(title: "编辑 \(source.name)", systemImage: "pencil") { draft = source }
+                    SettingsIconButton(title: "删除 \(source.name)", systemImage: "trash") {
+                        do { try store.remove(source) } catch { message = error.localizedDescription }
+                    }
                 }
                 Divider()
             }
