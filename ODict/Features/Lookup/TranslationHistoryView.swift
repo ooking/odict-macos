@@ -19,7 +19,7 @@ struct TranslationHistoryView: View {
             }
             LazyVStack(spacing: 4) {
                 ForEach(history.groups) { group in
-                    TranslationHistoryRow(group: group) { select(group) }
+                    TranslationHistoryRow(group: group, action: { select(group) }, delete: { history.delete(group) })
                 }
             }
         }
@@ -47,23 +47,39 @@ struct TranslationHistoryStatus: View {
 private struct TranslationHistoryRow: View {
     let group: TranslationHistoryGroup
     let action: () -> Void
+    let delete: () -> Void
     @State private var hovered = false
     var body: some View {
-        Button(action: action) {
-            VStack(alignment: .leading, spacing: 5) {
-                ReadingText(String(group.source.prefix(160)), bold: true, fixedSize: 14)
-                    .foregroundColor(.primary).lineLimit(2)
-                ReadingText(group.selected?.preview ?? "该方式尚无已保存结果", fixedSize: 12)
-                    .foregroundColor(lookupSecondaryInk).lineLimit(2)
-                HStack(spacing: 8) {
-                    Text(group.selectedMethod == .automatic ? "自动选择 · " + (group.selected?.title ?? "尚无结果") : group.selected?.title ?? group.selectedMethod.title(in: []))
-                    Text(group.date.formatted(date: .abbreviated, time: .shortened))
-                }.font(.system(size: 10)).foregroundColor(.secondary).lineLimit(1)
+        ZStack(alignment: .topTrailing) {
+            Button(action: action) {
+                VStack(alignment: .leading, spacing: 5) {
+                    ReadingText(String(group.source.prefix(160)), bold: true, fixedSize: 14)
+                        .foregroundColor(.primary).lineLimit(2)
+                        .padding(.trailing, 28)
+                    ReadingText(group.selected?.preview ?? "该方式尚无已保存结果", fixedSize: 12)
+                        .foregroundColor(lookupSecondaryInk).lineLimit(2)
+                    HStack(spacing: 8) {
+                        Text(group.selectedMethod == .automatic ? "自动选择 · " + (group.selected?.title ?? "尚无结果") : group.selected?.title ?? group.selectedMethod.title(in: []))
+                        Text(group.date.formatted(date: .abbreviated, time: .shortened))
+                    }.font(.system(size: 10)).foregroundColor(.secondary).lineLimit(1)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading).padding(10)
+                .background(hovered ? Color.accentColor.opacity(0.10) : .clear)
+                .cornerRadius(7).contentShape(Rectangle())
             }
-            .frame(maxWidth: .infinity, alignment: .leading).padding(10)
-            .background(hovered ? Color.accentColor.opacity(0.10) : .clear)
-            .cornerRadius(7).contentShape(Rectangle())
+            .buttonStyle(.plain)
+            Button(action: delete) {
+                Image(systemName: "trash")
+                    .font(.system(size: 12))
+                    .foregroundColor(lookupSecondaryInk)
+                    .frame(width: 28, height: 28)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help("删除这条历史记录")
+            .accessibilityLabel("删除历史记录：\(String(group.source.prefix(160)))")
+            .padding(4)
         }
-        .buttonStyle(.plain).onHover { hovered = $0 }
+        .onHover { hovered = $0 }
     }
 }

@@ -10,7 +10,7 @@ final class TranslationHistoryModel: ObservableObject {
     @Published private(set) var isLoading = false
     private let store: TranslationHistoryStore
     private enum Operation {
-        case save(TranslationHistoryRecord), select(String, TranslationMethod), clear
+        case save(TranslationHistoryRecord), select(String, TranslationMethod), delete(String), clear
     }
     private struct Pending { let id = UUID(); let operation: Operation; let cost: Int }
     private var pending: [Pending] = []
@@ -62,9 +62,24 @@ final class TranslationHistoryModel: ObservableObject {
     func record(source: String, method: TranslationMethod) async throws -> TranslationHistoryRecord? {
         for item in pending.reversed() {
             if case .clear = item.operation { return nil }
+            if case .delete(let deletedSource) = item.operation, deletedSource == source { return nil }
             if case .save(let record) = item.operation, record.source == source, record.method == method { return record }
         }
         return try await store.record(source: source, method: method)
+    }
+    func delete(_ group: TranslationHistoryGroup) {
+        // Finish active disk work before deleting; discard older queued changes
+        // for this source so they cannot restore the row afterward.
+        pending.removeAll { item in
+            guard item.id != activeID else { return false }
+            switch item.operation {
+            case .save(let record): return record.source == group.source
+            case .select(let source, _), .delete(let source): return source == group.source
+            case .clear: return false
+            }
+        }
+        groups.removeAll { $0.source == group.source }
+        enqueue(.delete(group.source))
     }
     func clear() {
         // In-flight disk work finishes first; the clear operation then removes it.
@@ -98,18 +113,33 @@ final class TranslationHistoryModel: ObservableObject {
                     switch item.operation {
                     case .save(let record): rows = try await store.save(record)
                     case .select(let source, let method): rows = try await store.select(source: source, method: method)
+                    case .delete(let source): rows = try await store.delete(source: source)
                     case .clear: rows = try await store.clear()
                     }
                     guard let self else { break }
                     self.pending.removeAll { $0.id == item.id }
                     let clearing = self.pending.contains { if case .clear = $0.operation { return true }; return false }
-                    if !clearing { self.groups = rows }
+                    let deleting = Set(self.pending.compactMap { item -> String? in
+                        if case .delete(let source) = item.operation { return source }
+                        return nil
+                    })
+                    if !clearing { self.groups = rows.filter { !deleting.contains($0.source) } }
                     self.loaded = true
                 } catch {
                     let isClearing: Bool
                     if case .clear = item.operation { isClearing = true } else { isClearing = false }
+                    let supersededSource: String?
+                    switch item.operation {
+                    case .save(let record): supersededSource = record.source
+                    case .select(let source, _): supersededSource = source
+                    case .delete, .clear: supersededSource = nil
+                    }
                     if !isClearing, let self,
-                       self.pending.contains(where: { if case .clear = $0.operation { return true }; return false }) {
+                       self.pending.contains(where: {
+                           if case .clear = $0.operation { return true }
+                           if case .delete(let source) = $0.operation { return source == supersededSource }
+                           return false
+                       }) {
                         self.pending.removeAll { $0.id == item.id }
                         continue
                     }

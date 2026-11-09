@@ -67,6 +67,10 @@ actor TranslationHistoryStore {
         return try commit(next)
     }
     func trim() throws -> [TranslationHistoryGroup] { try prepare(); return try commit(groups ?? []) }
+    func delete(source: String) throws -> [TranslationHistoryGroup] {
+        try prepare()
+        return try commit((groups ?? []).filter { $0.source != source })
+    }
     func clear() throws -> [TranslationHistoryGroup] {
         // Clearing must remain available even if the index itself is damaged.
         try ensureFolder()
