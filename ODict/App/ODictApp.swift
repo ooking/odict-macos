@@ -16,6 +16,20 @@ enum ODictEntry {
             let success = await HoverLookupKit.ScreenTextService.runRecoveryWorker()
             exit(success ? 0 : 1)
         }
+        #if DEBUG
+        do {
+            try await DebugConfigurationReset.completeIfRequested()
+        } catch {
+            NSApplication.shared.activate(ignoringOtherApps: true)
+            let alert = NSAlert()
+            alert.alertStyle = .warning
+            alert.messageText = "无法完成配置重置"
+            alert.informativeText = "\(error.localizedDescription)\n部分数据可能已清除。应用将退出，下次启动会重试重置。"
+            alert.addButton(withTitle: "退出")
+            alert.runModal()
+            exit(1)
+        }
+        #endif
         HoverLookupKit.ScreenTextService.enableAutomaticRecovery()
         ODictApp.main()
     }
@@ -30,7 +44,20 @@ struct ODictApp: App {
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private var coordinator: ApplicationCoordinator?
     private var awaitingHistorySave = false
+    #if DEBUG
+    private(set) static weak var current: AppDelegate?
+    private var debugResetRequested = false
+
+    func requestDebugConfigurationReset() {
+        guard !awaitingHistorySave else { return }
+        debugResetRequested = true
+        NSApp.terminate(nil)
+    }
+    #endif
     func applicationDidFinishLaunching(_ notification: Notification) {
+        #if DEBUG
+        Self.current = self
+        #endif
         LifecycleDiagnostics.record("launch.begin")
         let coordinator = ApplicationCoordinator()
         self.coordinator = coordinator
@@ -46,6 +73,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         awaitingHistorySave = true
         Task { @MainActor in
             let saved = await coordinator.prepareForTermination()
+            #if DEBUG
+            // The reset confirmation already authorizes discarding drafts/history.
+            if self.debugResetRequested {
+                self.awaitingHistorySave = false
+                sender.reply(toApplicationShouldTerminate: true)
+                return
+            }
+            #endif
             var shouldQuit = saved
             if !saved {
                 let alert = NSAlert()
@@ -72,8 +107,48 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         HoverLookupKit.ScreenTextService.stopAutomaticRecovery()
         coordinator?.stop()
         coordinator = nil
+        #if DEBUG
+        if debugResetRequested { DebugConfigurationReset.schedule() }
+        #endif
     }
 }
+
+#if DEBUG
+/// Reset on the next cold launch, before any actors, windows or requests can
+/// load old state. The marker survives failures so partial resets can be retried.
+@MainActor
+private enum DebugConfigurationReset {
+    private static let pendingKey = "debug.resetAllConfigurationPending.v1"
+
+    static func schedule() {
+        UserDefaults.standard.set(true, forKey: pendingKey)
+        UserDefaults.standard.synchronize()
+    }
+
+    static func completeIfRequested() async throws {
+        let defaults = UserDefaults.standard
+        guard defaults.bool(forKey: pendingKey) else { return }
+        guard let bundleID = Bundle.main.bundleIdentifier else {
+            throw CocoaError(.fileReadUnknown)
+        }
+        try await KeychainStore.resetAllForDebug()
+        // Delete only app-owned history; imported MDX/MDD and override files
+        // remain in their original locations.
+        let worker = BlockingWorkQueue(label: "com.touchany.odict.debug-reset")
+        try await worker.perform {
+            let manager = FileManager.default
+            let history = manager.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+                .appendingPathComponent("com.touchany.odict.mac/TranslationHistory", isDirectory: true)
+            if manager.fileExists(atPath: history.path) { try manager.removeItem(at: history) }
+        }
+        URLCache.shared.removeAllCachedResponses()
+        defaults.removePersistentDomain(forName: bundleID)
+        // Do not resurrect old welcome/history/shortcut values from a legacy container.
+        defaults.set(true, forKey: "didMigrateUnsandboxedPreferencesV1")
+        defaults.synchronize()
+    }
+}
+#endif
 
 // Shared native typography; system fallback preserves Chinese and IPA glyphs.
 enum AppTypography {

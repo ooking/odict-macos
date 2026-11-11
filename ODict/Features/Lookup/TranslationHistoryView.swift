@@ -79,6 +79,9 @@ private struct TranslationHistoryRow: View {
             .help("删除这条历史记录")
             .accessibilityLabel("删除历史记录：\(String(group.source.prefix(160)))")
             .padding(4)
+            .opacity(hovered ? 1 : 0)
+            .allowsHitTesting(hovered)
+            .accessibilityHidden(!hovered)
         }
         .onHover { hovered = $0 }
     }

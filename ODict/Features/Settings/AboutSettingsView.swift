@@ -38,6 +38,7 @@ struct AboutSettingsView: View {
             }
             #if DEBUG
             group { DebugLoginSettingsView() }
+            group { DebugConfigurationResetView() }
             #endif
             group {
                 Text("开发者").font(AppTypography.section)
@@ -136,6 +137,27 @@ private struct AboutNoticeView: View {
 }
 
 #if DEBUG
+private struct DebugConfigurationResetView: View {
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("首次使用测试（仅 Debug）").font(AppTypography.section)
+            Text("清除所有配置、登录凭证、AI 密钥、设备密钥与查询历史，恢复新用户的本机状态。本地词典原文件和系统权限会保留。")
+                .font(AppTypography.secondary).foregroundColor(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            Button("重置所有配置…", role: .destructive) {
+                let alert = NSAlert()
+                alert.alertStyle = .warning
+                alert.messageText = "重置所有配置？"
+                alert.informativeText = "应用将退出，下次启动时先完成清理，再以默认配置打开。所有未保存的修改也会丢弃，此操作无法撤销。\n\nDebug 与 Release 当前共用本机数据，重置也会影响 Release 版。\n\n本地词典原文件、辅助功能及录屏权限、浏览器登录状态、服务端账号和设备记录不会清除。"
+                alert.addButton(withTitle: "取消")
+                alert.addButton(withTitle: "重置并退出")
+                guard alert.runModal() == .alertSecondButtonReturn else { return }
+                AppDelegate.current?.requestDebugConfigurationReset()
+            }
+        }
+    }
+}
+
 private struct DebugLoginSettingsView: View {
     @State private var configuration = DebugLoginConfiguration.load()
     @State private var message: String?

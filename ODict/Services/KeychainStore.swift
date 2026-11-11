@@ -4,6 +4,22 @@ import Security
 enum KeychainStore {
     private static let worker = BlockingWorkQueue(label: "com.touchany.odict.keychain")
 
+    #if DEBUG
+    /// Called before any services start, so no in-flight save can restore credentials.
+    static func resetAllForDebug() async throws {
+        try await worker.perform {
+            let request: [String: Any] = [
+                kSecClass as String: kSecClassGenericPassword,
+                kSecAttrService as String: "com.touchany.odict.mac"
+            ]
+            let status = SecItemDelete(request as CFDictionary)
+            guard status == errSecSuccess || status == errSecItemNotFound else {
+                throw StorageError(status: status)
+            }
+        }
+    }
+    #endif
+
     static func loadSecret(account: String) async throws -> String {
         try await worker.perform { try readSynchronously(account: account) }
     }
