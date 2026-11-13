@@ -51,6 +51,10 @@ final class ApplicationCoordinator: NSObject {
             self.model.presentCaptureStatus("本次取词已暂停。首次使用或模型重建可能需要几十秒，请稍后重新触发取词，并保持鼠标位置及辅助键状态。", busy: false)
         }
         controller.onInteraction = { [weak self] in self?.lookup.promote() }
+        controller.onExternalEscape = { [weak self] in
+            guard let self, self.lookup.isVisible, self.lookup.isHover else { return }
+            self.lookup.hide(restoringSourceFocus: false)
+        }
         // Hover completion cancels recognition only; the result stays until closed.
         return controller
     }()

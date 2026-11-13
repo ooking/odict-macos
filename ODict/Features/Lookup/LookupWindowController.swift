@@ -1,4 +1,5 @@
 import AppKit
+import Carbon.HIToolbox
 import SwiftUI
 
 struct LookupWindowActions {
@@ -94,6 +95,11 @@ final class LookupWindowController: NSObject, NSWindowDelegate {
     private func configure() {
         panel.delegate = self
         panel.onInteraction = { [weak self] in self?.promote() }
+        panel.onEscape = { [weak self] in
+            guard let self, self.isCapture, self.isVisible else { return false }
+            self.hide()
+            return true
+        }
         panel.contentMinSize = LookupWindowLayout.minimumSize
         if let saved = preferences.array(forKey: Self.sizeKey) as? [Double], saved.count == 2,
            saved.allSatisfy({ $0.isFinite && $0 > 0 && $0 <= 4096 }) {
@@ -253,6 +259,9 @@ final class LookupWindowController: NSObject, NSWindowDelegate {
         panel.orderOut(nil)
         isHover = false
         userPositioned = false
+        // Pinning only lasts for this visible session, regardless of how it ends.
+        if presentation.isPinned { presentation.isPinned = false }
+        pinnedCaptureOrigin = nil
         status.highlight(false)
         actions.dismissed(restoringSourceFocus)
     }
@@ -444,8 +453,12 @@ final class LookupWindowController: NSObject, NSWindowDelegate {
 private final class LookupPanel: NSPanel {
     var acceptsKeyboard = true
     var onInteraction: (() -> Void)?
+    var onEscape: (() -> Bool)?
 
     override func sendEvent(_ event: NSEvent) {
+        if event.type == .keyDown, event.keyCode == kVK_Escape,
+           event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty,
+           onEscape?() == true { return }
         if event.type == .leftMouseDown || event.type == .rightMouseDown { onInteraction?() }
         super.sendEvent(event)
     }

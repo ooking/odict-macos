@@ -36,6 +36,10 @@ final class HoverLookupController {
         get { monitor.onInteraction }
         set { monitor.onInteraction = newValue }
     }
+    var onExternalEscape: (() -> Void)? {
+        get { monitor.onExternalEscape }
+        set { monitor.onExternalEscape = newValue }
+    }
     var onDismiss: (() -> Void)? {
         get { monitor.onDismiss }
         set { monitor.onDismiss = newValue }

@@ -13,6 +13,7 @@ public final class HoverLookupMonitor {
     public var onRecognizing: ((CGRect) -> Void)?
     public var onRecognitionCancelled: (() -> Void)?
     public var onInteraction: (() -> Void)?
+    public var onExternalEscape: (() -> Void)?
     public var onDismiss: (() -> Void)?
     public var onDiagnostic: ((HoverDiagnostic) -> Void)? {
         didSet { pipeline.onDiagnostic = onDiagnostic }
@@ -65,7 +66,12 @@ public final class HoverLookupMonitor {
         monitoredTrust = trusted
         let mask: NSEvent.EventTypeMask = [.flagsChanged, .mouseMoved, .keyDown, .keyUp, .leftMouseDown,
                                            .rightMouseDown, .otherMouseDown, .scrollWheel]
-        globalMonitor = NSEvent.addGlobalMonitorForEvents(matching: mask) { [weak self] event in self?.handle(event) }
+        globalMonitor = NSEvent.addGlobalMonitorForEvents(matching: mask) { [weak self] event in
+            self?.handle(event)
+            if event.type == .keyDown, event.keyCode == kVK_Escape, !event.isARepeat {
+                self?.onExternalEscape?()
+            }
+        }
         localMonitor = NSEvent.addLocalMonitorForEvents(matching: mask) { [weak self] event in
             self?.handle(event)
             return event
