@@ -189,6 +189,66 @@ struct LookupDragArea: NSViewRepresentable {
     }
 }
 
+/// A small, directly draggable affordance for the borderless capture panel.
+/// AppKit delivers drag/up events only for this gesture; no event monitor is retained.
+struct LookupResizeGrip: NSViewRepresentable {
+    func makeNSView(context: Context) -> GripView { GripView(frame: .zero) }
+    func updateNSView(_ view: GripView, context: Context) {}
+
+    final class GripView: NSView {
+        private var initialFrame: NSRect?
+        private var initialPointer = NSPoint.zero
+
+        override init(frame frameRect: NSRect) {
+            super.init(frame: frameRect)
+            toolTip = "拖动以调整窗口大小"
+            setAccessibilityLabel("调整窗口大小")
+        }
+        required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+        override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+        override var mouseDownCanMoveWindow: Bool { false }
+
+        override func draw(_ dirtyRect: NSRect) {
+            NSColor.secondaryLabelColor.withAlphaComponent(0.6).setStroke()
+            let path = NSBezierPath()
+            path.lineWidth = 1
+            path.lineCapStyle = .round
+            for offset in [CGFloat(0), 4, 8] {
+                path.move(to: NSPoint(x: 3 + offset, y: 3))
+                path.line(to: NSPoint(x: 13, y: 13 - offset))
+            }
+            path.stroke()
+        }
+
+        override func mouseDown(with event: NSEvent) {
+            guard let window else { return }
+            initialFrame = window.frame
+            initialPointer = NSEvent.mouseLocation
+            window.delegate?.windowWillStartLiveResize?(Notification(name: NSWindow.willStartLiveResizeNotification, object: window))
+        }
+
+        override func mouseDragged(with event: NSEvent) {
+            guard let window, let initialFrame else { return }
+            let pointer = NSEvent.mouseLocation
+            let visible = window.screen?.visibleFrame ?? initialFrame
+            let maximumWidth = max(window.minSize.width, min(window.maxSize.width, visible.maxX - initialFrame.minX))
+            let maximumHeight = max(window.minSize.height, min(window.maxSize.height, initialFrame.maxY - visible.minY))
+            let width = min(max(initialFrame.width + pointer.x - initialPointer.x, window.minSize.width), maximumWidth)
+            let height = min(max(initialFrame.height - pointer.y + initialPointer.y, window.minSize.height), maximumHeight)
+            // Keep the top-left corner fixed, matching native bottom-right resizing.
+            window.setFrame(NSRect(x: initialFrame.minX, y: initialFrame.maxY - height,
+                                   width: width, height: height), display: true)
+        }
+
+        override func mouseUp(with event: NSEvent) {
+            guard initialFrame != nil else { return }
+            initialFrame = nil
+            guard let window else { return }
+            window.delegate?.windowDidEndLiveResize?(Notification(name: NSWindow.didEndLiveResizeNotification, object: window))
+        }
+    }
+}
+
 
 
 /// Shared, passive presentation for lookup decisions and recoverable status messages.

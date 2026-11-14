@@ -191,7 +191,7 @@ struct GeneralSettingsView: View {
                 .onChange(of: closesOnOutsideClick) { _ in
                     NotificationCenter.default.post(name: CaptureWindowSettings.changed, object: nil)
                 }
-            Text("开启后点击窗口外即关闭；关闭选项时窗口停留，需手动关闭。")
+            Text("开启后点击窗口外即关闭；点击图钉固定窗口后不生效。关闭选项时窗口停留，需手动关闭。")
                 .font(AppTypography.secondary).foregroundColor(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
             Toggle("根据内容自动调整高度", isOn: $fitsContentHeight)

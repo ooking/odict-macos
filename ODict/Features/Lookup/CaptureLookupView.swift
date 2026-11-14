@@ -44,6 +44,20 @@ struct CaptureLookupView: View {
             contentHeightChanged(result + footer + (heights[.notice] ?? 0) + 1)
         }
         .background(Color.white)
+        // Reuse the result's top inset rather than adding a title bar or height.
+        .overlay(alignment: .top) {
+            LookupDragArea(drag: dragWindow)
+                .frame(height: 12)
+                .overlay {
+                    Capsule().fill(Color.secondary.opacity(0.25))
+                        .frame(width: 28, height: 3)
+                        .allowsHitTesting(false)
+                }
+                .help("拖动以移动窗口")
+        }
+        .overlay(alignment: .bottomTrailing) {
+            LookupResizeGrip().frame(width: 16, height: 16).padding(2)
+        }
         .environment(\.colorScheme, .light)
     }
 }

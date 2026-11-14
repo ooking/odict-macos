@@ -32,6 +32,7 @@ final class LookupWindowController: NSObject, NSWindowDelegate {
     private var localClickMonitor: Any?
     private var globalClickMonitor: Any?
     private var userPositioned = false
+    private var isResizing = false
     private var anchor: CGRect?
     private var pinnedCaptureOrigin: CGPoint?
 
@@ -257,6 +258,7 @@ final class LookupWindowController: NSObject, NSWindowDelegate {
         panel.endEditing(for: nil)
         panel.makeFirstResponder(nil)
         panel.orderOut(nil)
+        isResizing = false
         isHover = false
         userPositioned = false
         // Pinning only lasts for this visible session, regardless of how it ends.
@@ -269,6 +271,7 @@ final class LookupWindowController: NSObject, NSWindowDelegate {
     private func togglePin() {
         presentation.isPinned.toggle()
         pinnedCaptureOrigin = presentation.isPinned ? panel.frame.origin : nil
+        updateClickMonitors()
     }
 
     private func dragWindow(_ event: NSEvent) {
@@ -298,11 +301,13 @@ final class LookupWindowController: NSObject, NSWindowDelegate {
     }
     // Native live resizing drives the flexible hosting view directly; no per-frame published state.
     func windowWillStartLiveResize(_ notification: Notification) {
+        isResizing = true
         promote()
         userPositioned = true
     }
 
     func windowDidEndLiveResize(_ notification: Notification) {
+        isResizing = false
         constrainToScreen()
         if isCapture && presentation.isPinned { pinnedCaptureOrigin = panel.frame.origin }
         if isCapture {
@@ -382,7 +387,7 @@ final class LookupWindowController: NSObject, NSWindowDelegate {
     }
 
     private func resizeToContent() {
-        guard panel.isVisible, presentation.fitsContentHeight, !panel.inLiveResize,
+        guard panel.isVisible, presentation.fitsContentHeight, !panel.inLiveResize, !isResizing,
               let height = measuredContentHeight, let screen = panel.screen ?? NSScreen.main else { return }
         let available = screen.visibleFrame.insetBy(dx: 8, dy: 8)
         let maximumHeight = min(CaptureWindowSettings.maximumHeight(in: preferences), available.height)
@@ -397,7 +402,7 @@ final class LookupWindowController: NSObject, NSWindowDelegate {
     }
 
     private func updateClickMonitors() {
-        let enabled = panel.isVisible && isCapture
+        let enabled = panel.isVisible && isCapture && !presentation.isPinned
             && preferences.bool(forKey: CaptureWindowSettings.closesOnOutsideClickKey)
         guard enabled else { stopClickMonitors(); return }
         guard localClickMonitor == nil, globalClickMonitor == nil else { return }
@@ -412,7 +417,8 @@ final class LookupWindowController: NSObject, NSWindowDelegate {
     }
 
     private func handleOutsideClick(_ event: NSEvent) {
-        guard panel.isVisible, isCapture, !panel.frame.contains(NSEvent.mouseLocation) else { return }
+        guard panel.isVisible, isCapture, !presentation.isPinned,
+              !panel.frame.contains(NSEvent.mouseLocation) else { return }
         // Native menus and child windows belong to the current interaction.
         if let window = event.window {
             if window.level >= .popUpMenu { return }
