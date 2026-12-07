@@ -58,6 +58,13 @@ final class PronunciationSettingsStore: ObservableObject {
         try persist(sources.filter { $0.id != source.id })
     }
 
+    func move(_ index: Int, by delta: Int) throws {
+        guard sources.indices.contains(index), sources.indices.contains(index + delta) else { return }
+        var next = sources
+        next.swapAt(index, index + delta)
+        try persist(next)
+    }
+
     private func persist(_ next: [PronunciationSource]) throws {
         let data = try JSONEncoder().encode(next)
         preferences.set(data, forKey: Self.key)

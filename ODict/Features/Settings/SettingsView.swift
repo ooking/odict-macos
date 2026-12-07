@@ -51,6 +51,7 @@ struct SettingsView: View {
     @AppStorage(CaptureMethod.screenshot.preferenceKey) private var screenshotEnabled = false
     @AppStorage(CaptureMethod.hover.preferenceKey) private var hoverEnabled = false
     @AppStorage(HoverTrigger.preferenceKey) private var hoverTrigger = HoverTrigger.control.rawValue
+    @AppStorage(CaptureWindowSettings.hoverAutoDismissKey) private var hoverAutoDismiss = true
     @State private var selectedCaptureMethod = CaptureMethod.selection
     @State private var accessibilityAllowed = false
     @State private var screenAllowed = false
@@ -224,6 +225,12 @@ struct SettingsView: View {
                                 ForEach(HoverTrigger.allCases) { trigger in Text(trigger.title).tag(trigger.rawValue) }
                             }.labelsHidden().pickerStyle(.menu).frame(width: 200)
                         }
+                        Divider()
+                        Toggle("鼠标移开后自动收起", isOn: $hoverAutoDismiss)
+                            .onChange(of: hoverAutoDismiss) { _ in
+                                NotificationCenter.default.post(name: CaptureWindowSettings.changed, object: nil)
+                            }
+                        helpText("鼠标移开原单词及取词窗口后自动收起；滑入窗口内查看例句时保持常驻，点击图钉固定后不自动收起。")
                         Divider()
                         permissionRow("屏幕录制（可选）", allowed: screenAllowed, screenRecording: true) {
                             authorizePermission(screenRecording: true)

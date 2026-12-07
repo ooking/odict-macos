@@ -136,29 +136,35 @@ private struct LookupModelChecks {
         hoverModel.lookupHovered("echo")
         try await settled(hoverModel)
         precondition(hoverFixture.entryRequests == ["echo"], "duplicate hover must share its in-flight query")
-        let echoRevision = hoverModel.captureRevision
         hoverModel.lookupHovered(" echo ")
-        precondition(hoverModel.entry?.word == "echo" && !hoverModel.isLoading
-                     && hoverModel.captureRevision == echoRevision,
-                     "same visible hover must retain its answer and revision without a loading flash")
+        precondition(hoverModel.entry?.word == "echo" && !hoverModel.isLoading,
+                     "same visible hover must retain its answer without a loading flash")
         try await settled(hoverModel)
         precondition(hoverFixture.entryRequests == ["echo"], "same visible word must not request again")
         hoverModel.lookupHovered("next")
-        precondition(hoverModel.captureRevision != echoRevision, "new hover word must advance capture revision")
+        precondition(hoverModel.result == nil && hoverModel.retainedCaptureResult?.word == "echo",
+                     "switching hover words must retain previous answer briefly to prevent blank flash")
         try await settled(hoverModel)
-        precondition(hoverModel.entry?.word == "next" && hoverFixture.entryRequests == ["echo", "next"])
+        precondition(hoverModel.entry?.word == "next" && hoverModel.retainedCaptureResult == nil
+                     && hoverFixture.entryRequests == ["echo", "next"],
+                     "settled hover query must clear retained transition result")
+        hoverModel.lookupHovered("slow-transition")
+        precondition(hoverModel.retainedCaptureResult?.word == "next")
         hoverModel.suspend()
-        let beforeCachedHover = hoverModel.captureRevision
+        precondition(hoverModel.retainedCaptureResult == nil && hoverModel.result == nil,
+                     "suspending window must immediately release retained transition result")
         hoverModel.lookupHovered("next")
         precondition(!hoverModel.isLoading && hoverModel.entry?.word == "next"
-                     && hoverModel.captureRevision != beforeCachedHover,
+                     && hoverModel.retainedCaptureResult == nil,
                      "cached hover hit must resolve synchronously without entering loading state")
-        precondition(hoverFixture.entryRequests.count == 2 && hoverModel.entry?.word == "next",
+        precondition(!hoverFixture.entryRequests.contains("slow-transition")
+                     && hoverFixture.entryRequests.filter { $0 == "next" }.count == 1
+                     && hoverModel.entry?.word == "next",
                      "hidden capture may restore a completed result from the bounded cache")
         hoverModel.sourcesChanged()
         hoverModel.lookupHovered("next")
         try await settled(hoverModel)
-        precondition(hoverFixture.entryRequests.count == 3, "source changes must invalidate reuse")
+        precondition(hoverFixture.entryRequests.filter { $0 == "next" }.count == 2, "source changes must invalidate reuse")
         hoverModel.lookupHovered("cancelled-hover")
         try await Task.sleep(nanoseconds: 10_000_000)
         hoverModel.suspend()

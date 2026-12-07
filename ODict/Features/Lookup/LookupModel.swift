@@ -75,9 +75,8 @@ final class LookupModel: ObservableObject {
         pronunciation.stop(owner: pronunciationOwner)
         cancelRequests()
         ai.reset()
-        result = nil; suggestions = []; selectedSuggestionIndex = nil; message = nil
+        result = nil; retainedCaptureResult = nil; suggestions = []; selectedSuggestionIndex = nil; message = nil
         selectedMethod = value; sessionMethod = value
-        if captureContext { captureRevision &+= 1 }
         ai.selectProfile(value.aiProfileID)
         mode = value.isAI ? .ai : .dictionary
         contentVisible = true
@@ -104,7 +103,7 @@ final class LookupModel: ObservableObject {
         mode = selectedMethod.isAI ? .ai : .dictionary
         query = manualQuery
         submittedSource = nil
-        result = nil; suggestions = []; selectedSuggestionIndex = nil; message = nil
+        result = nil; retainedCaptureResult = nil; suggestions = []; selectedSuggestionIndex = nil; message = nil
         contentVisible = false
     }
 
@@ -113,8 +112,7 @@ final class LookupModel: ObservableObject {
         let text = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty, text.count <= AIConfiguration.maximumInput else { return }
         cancelRequests(); ai.reset()
-        if captureContext { captureRevision &+= 1 }
-        result = nil; suggestions = []; selectedSuggestionIndex = nil; message = nil
+        result = nil; retainedCaptureResult = nil; suggestions = []; selectedSuggestionIndex = nil; message = nil
         contentVisible = true; mode = .ai
         isUsingAIForCurrentQuery = selectedMethod == .automatic
         releaseDictionaryResources()
@@ -123,6 +121,8 @@ final class LookupModel: ObservableObject {
     }
 
     private func releaseDictionaryResources() {
+        idleResourceReleaseTask?.cancel()
+        idleResourceReleaseTask = nil
         let router = dictionary
         Task { await router.releaseLocalResources() }
     }
@@ -191,6 +191,8 @@ final class LookupModel: ObservableObject {
     }
 
     @Published private(set) var result: LookupResult?
+    /// 连续取词换词期间短暂保留上一词条内容，避免几十毫秒内正文整片刷白；超时或结果就绪后立即清空
+    @Published private(set) var retainedCaptureResult: LookupResult?
     var entry: Entry? { result?.remote }
     var localArticle: LocalArticle? { result?.local }
     var source: String? { result?.source }
@@ -205,8 +207,6 @@ final class LookupModel: ObservableObject {
     @Published private(set) var message: String?
     @Published private(set) var captureStatus: String?
     @Published private(set) var captureIsBusy = false
-    /// 标识取词窗口当前展示的内容批次，用于匹配异步排版高度与最新查询
-    @Published private(set) var captureRevision = 0
     @Published var focusRequest = UUID()
     @Published var acceptsSearchFocus = true
     private let dictionary: DictionaryLookupServing
@@ -215,6 +215,9 @@ final class LookupModel: ObservableObject {
     let pronunciationOwner = UUID()
     private var task: Task<Void, Never>?
     private var detailTask: Task<Void, Never>?
+    private var retainedResultTimeout: Task<Void, Never>?
+    private var idleResourceReleaseTask: Task<Void, Never>?
+    private static let localResourceIdleNanoseconds: UInt64 = 30_000_000_000
     private var previewWord: String?
     private var rememberPreview = false
     private var revision = UUID()
@@ -283,14 +286,12 @@ final class LookupModel: ObservableObject {
 
     func presentCaptureStatus(_ text: String, busy: Bool, preservingManualInput: Bool = false) {
         contentVisible = true
-        if !preservingManualInput {
-            captureContext = true
-            captureRevision &+= 1
-        }
+        if !preservingManualInput { captureContext = true }
         ai.reset()
         cancelRequests()
         if !preservingManualInput { query = "" }
         result = nil
+        retainedCaptureResult = nil
         suggestions = []
         selectedSuggestionIndex = nil
         message = nil
@@ -466,7 +467,6 @@ final class LookupModel: ObservableObject {
     func lookup(_ word: String? = nil, allowAI: Bool = true) {
         let source = (word ?? query).trimmingCharacters(in: .whitespacesAndNewlines)
         submittedSource = source.isEmpty ? nil : source
-        if captureContext { captureRevision &+= 1 }
         if !captureContext { manualQuery = source }
         if mode == .ai {
             if let word { query = word }
@@ -476,6 +476,9 @@ final class LookupModel: ObservableObject {
             return
         }
         contentVisible = true
+        idleResourceReleaseTask?.cancel()
+        idleResourceReleaseTask = nil
+        let previousCapture = (captureContext && captureStatus == nil) ? result : nil
         if let word { query = word }
         let text = query.trimmingCharacters(in: .whitespacesAndNewlines)
         cancelRequests()
@@ -483,20 +486,37 @@ final class LookupModel: ObservableObject {
         suggestions = []
         selectedSuggestionIndex = nil
         message = nil
-        guard !text.isEmpty else { return }
-        if routeSentence(text, allowAI: allowAI) { return }
+        guard !text.isEmpty else {
+            retainedCaptureResult = nil
+            return
+        }
+        if routeSentence(text, allowAI: allowAI) {
+            retainedCaptureResult = nil
+            return
+        }
         // 同步读取会话词典缓存，命中时直接呈现释义，避免切换至加载占位态引发高度跳变
         let cacheKey = selectedMethod.id + "\u{0}" + text
         if let cached = resultCache.value(for: cacheKey) {
             #if DEBUG
             MemoryPhaseDiagnostics.snapshot("dictionary.entry.syncCacheHit")
             #endif
+            retainedCaptureResult = nil
             result = cached
             message = cached.notice
             rememberEntry(cached)
             return
         }
         let token = revision
+        if let previousCapture {
+            retainedCaptureResult = previousCapture
+            retainedResultTimeout = Task { [weak self] in
+                do { try await Task.sleep(nanoseconds: 250_000_000) } catch { return }
+                guard !Task.isCancelled, let self, self.revision == token else { return }
+                self.retainedCaptureResult = nil
+            }
+        } else {
+            retainedCaptureResult = nil
+        }
         isLoading = true
         task = Task {
             #if DEBUG
@@ -504,7 +524,15 @@ final class LookupModel: ObservableObject {
             defer { loading.mark(Task.isCancelled ? "cancelled" : "finished") }
             #endif
             // acceptSuggestions may start a detail request; don't clear its spinner.
-            defer { if token == revision { if detailTask == nil { isLoading = false }; task = nil } }
+            defer {
+                if token == revision {
+                    retainedResultTimeout?.cancel()
+                    retainedResultTimeout = nil
+                    retainedCaptureResult = nil
+                    if detailTask == nil { isLoading = false }
+                    task = nil
+                }
+            }
             do {
                 do {
                     let result = try await cachedEntry(text)
@@ -573,6 +601,7 @@ final class LookupModel: ObservableObject {
     func clearHistory() {
         // Stop generation before clearing so a late partial answer cannot reappear.
         ai.reset(); cancelRequests()
+        retainedCaptureResult = nil
         resultCache.clear()
         translationHistory.clear()
     }
@@ -647,8 +676,10 @@ final class LookupModel: ObservableObject {
         captureIsBusy = false
         task?.cancel()
         detailTask?.cancel()
+        retainedResultTimeout?.cancel()
         task = nil
         detailTask = nil
+        retainedResultTimeout = nil
         previewWord = nil
         rememberPreview = false
         revision = UUID()
@@ -658,6 +689,8 @@ final class LookupModel: ObservableObject {
     }
 
     func resume() {
+        idleResourceReleaseTask?.cancel()
+        idleResourceReleaseTask = nil
         refreshMethods()
         translationHistory.load()
         guard !contentVisible else { return }
@@ -668,32 +701,45 @@ final class LookupModel: ObservableObject {
 
     func sourcesChanged() {
         resultCache.clear()
-        suspend()
+        suspend(releasingImmediately: true)
         refreshMethods()
         result = nil
+        retainedCaptureResult = nil
         suggestions = []
         selectedSuggestionIndex = nil
     }
 
-    func suspend() {
+    func suspend(releasingImmediately: Bool = false) {
         methodRefresh?.cancel(); methodRefresh = nil; methodRevision = UUID()
         #if DEBUG
         MemoryPhaseDiagnostics.snapshot("lookup.suspend.begin")
         #endif
-        // Archive AI output, then release result data and render trees. Manual
-        // input drafts, compact history metadata and the configured cache survive.
+        // 立即释放当前词条结果与视图数据；本地词典文件句柄在闲置 30 秒后回收，兼顾连续阅读速度与低空闲内存
         ai.suspend()
         contentVisible = false
         cancelRequests()
-        // Dropping HTML and its WebView releases the renderer and resource tasks.
         result = nil
+        retainedCaptureResult = nil
         suggestions = []; selectedSuggestionIndex = nil; message = nil
+        idleResourceReleaseTask?.cancel()
+        idleResourceReleaseTask = nil
         let router = dictionary
-        Task {
-            await router.releaseLocalResources()
-            #if DEBUG
-            MemoryPhaseDiagnostics.snapshot("lookup.localResources.released")
-            #endif
+        if releasingImmediately {
+            Task {
+                await router.releaseLocalResources()
+                #if DEBUG
+                MemoryPhaseDiagnostics.snapshot("lookup.localResources.released")
+                #endif
+            }
+        } else {
+            idleResourceReleaseTask = Task { [weak self] in
+                do { try await Task.sleep(nanoseconds: Self.localResourceIdleNanoseconds) } catch { return }
+                guard !Task.isCancelled, self?.contentVisible != true else { return }
+                await router.releaseLocalResources()
+                #if DEBUG
+                MemoryPhaseDiagnostics.snapshot("lookup.localResources.idleReleased")
+                #endif
+            }
         }
         pronunciation.stop(owner: pronunciationOwner)
     }

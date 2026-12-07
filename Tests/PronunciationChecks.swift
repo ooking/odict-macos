@@ -11,6 +11,17 @@ import Foundation
         precondition(Set(store.sources.map(\.colorHex)).count == 3)
         precondition(store.sources.first(where: { $0.kind == .system })?.enabled == true)
         precondition(PronunciationSettingsStore(preferences: preferences).sources == store.sources)
+        let originalOrder = store.sources.map(\.id)
+        try store.move(0, by: -1)
+        precondition(store.sources.map(\.id) == originalOrder, "out-of-bounds move must be a no-op")
+        try store.move(1, by: -1)
+        precondition(store.sources.first?.id == originalOrder[1]
+                     && store.enabledSources.first?.id == originalOrder[1],
+                     "reordering must update the primary default pronunciation source")
+        precondition(PronunciationSettingsStore(preferences: preferences).sources.map(\.id) == store.sources.map(\.id),
+                     "reordered pronunciation sources must persist")
+        try store.move(0, by: 1)
+        precondition(store.sources.map(\.id) == originalOrder)
         let occupied = Set(store.sources.map(\.colorHex))
         precondition(!occupied.contains(store.newSource().colorHex))
         var generated = Set<String>()

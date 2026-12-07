@@ -39,7 +39,6 @@ struct LookupSkeletonView: View {
 }
 
 struct DictionaryLoadingView: View {
-    @Environment(\.measuresLookupContent) private var measuresContent
     var status = "正在查询词典…"
     var query = ""
     var compact = false
@@ -74,8 +73,6 @@ struct DictionaryLoadingView: View {
                 .padding(22)
             }
         }
-        .fixedSize(horizontal: false, vertical: measuresContent)
-        .reportCaptureHeight(measuresContent, part: .loading)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
 }

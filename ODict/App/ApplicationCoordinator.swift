@@ -55,7 +55,9 @@ final class ApplicationCoordinator: NSObject {
             guard let self, self.lookup.isVisible, self.lookup.isHover else { return }
             self.lookup.hide(restoringSourceFocus: false)
         }
-        // Hover completion cancels recognition only; the result stays until closed.
+        controller.onDismiss = { [weak self] in
+            self?.lookup.requestHoverAutoDismiss()
+        }
         return controller
     }()
     private lazy var capture: CaptureCoordinator = {
@@ -249,6 +251,7 @@ final class ApplicationCoordinator: NSObject {
         hover.stop()
         capture.cancel()
         lookup.hide()
+        model.suspend(releasingImmediately: true)
         settings.close()
         KeyboardShortcuts.removeAllHandlers()
         NSWorkspace.shared.notificationCenter.removeObserver(self)
@@ -260,6 +263,7 @@ final class ApplicationCoordinator: NSObject {
         isStopping = true
         hover.stop()
         capture.cancel()
+        model.suspend(releasingImmediately: true)
         model.ai.prepareForTermination()
         return await model.translationHistory.flush()
     }

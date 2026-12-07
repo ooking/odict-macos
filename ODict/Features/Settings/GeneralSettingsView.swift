@@ -2,9 +2,10 @@ import SwiftUI
 
 struct GeneralSettingsView: View {
     @AppStorage(CaptureWindowSettings.closesOnOutsideClickKey) private var closesOnOutsideClick = false
-    @AppStorage(CaptureWindowSettings.fitsContentHeightKey) private var fitsContentHeight = false
+    @AppStorage(CaptureWindowSettings.hoverAutoDismissKey) private var hoverAutoDismiss = true
     @AppStorage(CaptureWindowSettings.maximumHeightKey) private var maximumHeight = CaptureWindowSettings.defaultMaximumHeight
     @AppStorage(CaptureWindowSettings.defaultWidthKey) private var defaultWidth = CaptureWindowSettings.defaultWidth
+    @AppStorage(CaptureWindowSettings.defaultHeightKey) private var defaultHeight = CaptureWindowSettings.defaultHeight
     @AppStorage(LookupCacheSettings.capacityKey) private var cacheCapacity = LookupCacheSettings.defaultCapacity
     @State private var options = LookupSourceSettings().load()
     @State private var available: Set<LookupSource> = [.system]
@@ -184,7 +185,16 @@ struct GeneralSettingsView: View {
         VStack(alignment: .leading, spacing: 12) {
             Text("取词窗口").font(AppTypography.section)
             windowDimensionSlider("默认宽度", value: $defaultWidth, range: CaptureWindowSettings.widthRange)
-            Text("默认 480 点，范围 440–1200。每次打开取词窗口时生效，也可临时拖动边缘；实际宽度受屏幕限制。")
+            windowDimensionSlider("默认高度", value: $defaultHeight, range: CaptureWindowSettings.heightRange)
+            windowDimensionSlider("展开高度", value: $maximumHeight, range: CaptureWindowSettings.maximumHeightRange)
+            Text("默认 440 × 320 点，展开高度默认 680 点（不超过屏幕可用高度）。拖动弹窗边缘调整大小会自动保存为新的默认宽高，临时放大可使用弹窗「展开」按钮。")
+                .font(AppTypography.secondary).foregroundColor(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            Toggle("悬停取词在鼠标移开后自动收起", isOn: $hoverAutoDismiss)
+                .onChange(of: hoverAutoDismiss) { _ in
+                    NotificationCenter.default.post(name: CaptureWindowSettings.changed, object: nil)
+                }
+            Text("开启后鼠标移开原单词及取词窗口自动收起；滑入窗口内部阅读时保持显示，点击图钉固定后常驻。")
                 .font(AppTypography.secondary).foregroundColor(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
             Toggle("点击窗口外部时关闭", isOn: $closesOnOutsideClick)
@@ -194,25 +204,15 @@ struct GeneralSettingsView: View {
             Text("开启后点击窗口外即关闭；点击图钉固定窗口后不生效。关闭选项时窗口停留，需手动关闭。")
                 .font(AppTypography.secondary).foregroundColor(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
-            Toggle("根据内容自动调整高度", isOn: $fitsContentHeight)
-                .onChange(of: fitsContentHeight) { _ in
-                    NotificationCenter.default.post(name: CaptureWindowSettings.changed, object: nil)
-                }
-            if fitsContentHeight {
-                windowDimensionSlider("最大高度", value: $maximumHeight, range: CaptureWindowSettings.maximumHeightRange)
-                Text("默认 720 点，范围 240–1200；不超过屏幕可用高度。")
-                    .font(AppTypography.secondary).foregroundColor(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            Text("按结果自动调整高度，超出可滚动；关闭该选项后使用手动调整的大小。仅影响取词窗口。")
-                .font(AppTypography.secondary).foregroundColor(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
         }
         .padding(20).frame(maxWidth: .infinity, alignment: .leading)
         .background(Color(nsColor: .controlBackgroundColor)).cornerRadius(12)
         .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Color.primary.opacity(0.08)))
         .onChange(of: defaultWidth) { _ in
             NotificationCenter.default.post(name: CaptureWindowSettings.widthChanged, object: nil)
+        }
+        .onChange(of: defaultHeight) { _ in
+            NotificationCenter.default.post(name: CaptureWindowSettings.heightChanged, object: nil)
         }
         .onChange(of: maximumHeight) { _ in
             NotificationCenter.default.post(name: CaptureWindowSettings.changed, object: nil)

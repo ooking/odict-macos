@@ -10,7 +10,6 @@ struct AIResultView: View {
     var showsSourceBeforeAnswer = false
     var showsSource = true
     var scrollsContent = true
-    @Environment(\.measuresLookupContent) private var measuresContent
     @State private var copied = false
     var body: some View {
         Group {
@@ -45,8 +44,7 @@ struct AIResultView: View {
                             .buttonStyle(.borderless).help("停止生成，保留已有内容").accessibilityLabel("停止生成")
                     }
                 }
-                // 取词窗口开启自动测高时省去多行骨架占位，使首字到达时由小向大平滑延展
-                if !model.hasStreamContent && !(isPresentation && measuresContent) {
+                if !model.hasStreamContent && !isPresentation {
                     LookupSkeletonView(accessibilityText: "正在生成译文，回答将在此处显示")
                 }
             } else if model.isCancelled {
@@ -116,9 +114,7 @@ struct AIResultView: View {
                     }
                 }
             }
-        }.padding(22).frame(maxWidth: .infinity, alignment: .leading)
-            .reportCaptureHeight(measuresContent,
-                part: model.isLoading && !model.hasStreamContent && model.answer == nil ? .loading : .result)
+        }.padding(isPresentation ? 15 : 22).frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private func regenerate(_ source: String) {

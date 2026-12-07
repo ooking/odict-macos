@@ -35,12 +35,24 @@ struct PronunciationSettingsView: View {
     }
 
     private var settingsContent: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            ForEach(store.sources) { source in
+        let defaultID = store.enabledSources.first?.id
+        return VStack(alignment: .leading, spacing: 16) {
+            ForEach(Array(store.sources.enumerated()), id: \.element.id) { index, source in
                 HStack(spacing: 12) {
                     Image(systemName: "speaker.wave.2.fill").foregroundColor(source.iconColor)
                     VStack(alignment: .leading, spacing: 5) {
-                        Text(source.name).font(AppTypography.section)
+                        HStack(spacing: 6) {
+                            Text(source.name).font(AppTypography.section)
+                            if source.id == defaultID {
+                                Text("默认")
+                                    .font(AppTypography.caption)
+                                    .foregroundColor(.accentColor)
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 1)
+                                    .background(Color.accentColor.opacity(0.12))
+                                    .cornerRadius(4)
+                            }
+                        }
                         Text(source.kind == .system ? (source.systemVoiceIdentifier.isEmpty ? "自动选择本机语音" : "使用已配置的语音角色") : source.template).font(AppTypography.caption).foregroundColor(.secondary)
                             .lineLimit(2).textSelection(.enabled)
                     }
@@ -49,6 +61,14 @@ struct PronunciationSettingsView: View {
                         var updated = source; updated.enabled = enabled
                         save(updated)
                     })).labelsHidden().toggleStyle(.switch)
+                    SettingsIconButton(title: "上移 \(source.name)", systemImage: "arrow.up") {
+                        do { try store.move(index, by: -1); message = nil } catch { message = error.localizedDescription }
+                    }
+                    .disabled(index == 0)
+                    SettingsIconButton(title: "下移 \(source.name)", systemImage: "arrow.down") {
+                        do { try store.move(index, by: 1); message = nil } catch { message = error.localizedDescription }
+                    }
+                    .disabled(index == store.sources.count - 1)
                     PronunciationTestButton(source: source)
                     SettingsIconButton(title: "编辑 \(source.name)", systemImage: "pencil") { draft = source }
                     SettingsIconButton(title: "删除 \(source.name)", systemImage: "trash") {
@@ -57,8 +77,8 @@ struct PronunciationSettingsView: View {
                 }
                 Divider()
             }
-            if store.sources.isEmpty { Text("尚未添加发音来源。添加并启用后，可从窗口底部播放。").foregroundColor(.secondary) }
-            Text("{text} 会替换为输入框的原始完整内容，并自动进行 URL 编码。点击发音时，这些文字将发送到所选来源。远程来源支持 HTTPS 音频地址，系统语音使用本机语音。")
+            if store.sources.isEmpty { Text("尚未添加发音来源。添加并启用后，可在查词窗口一键播放。").foregroundColor(.secondary) }
+            Text("排在首位的已启用来源为默认发音：左键点击喇叭直接播放，右键点击喇叭可切换其他已启用来源。{text} 会替换为查询文字并自动进行 URL 编码；远程来源支持 HTTPS 音频地址，系统语音使用本机语音。")
                 .font(AppTypography.secondary).foregroundColor(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
         }

@@ -15,51 +15,56 @@ private final class ProfiledArticleWebView: WKWebView {
 /// Local presentation has its own lifecycle. It never consumes or mutates Entry,
 /// and preserves dictionary-specific tags, classes, and definition content.
 struct LocalArticleView: View {
-    @Environment(\.captureMeasurementRevision) private var measurementRevision
-    private var measuresContent: Bool { measurementRevision != nil }
     @ObservedObject private var appearance = ReadingAppearanceStore.shared
     let article: LocalArticle
     @ObservedObject var renderer: LocalArticleRenderer
     var isCapture = false
     let lookup: (String) -> Void
+    @State private var showsDelayedLoading = false
+
     var body: some View {
         ZStack(alignment: .topLeading) {
-            LocalArticleWebView(article: article, renderer: renderer, appearance: appearance.value, lookup: lookup, measuresContent: measuresContent)
+            LocalArticleWebView(article: article, renderer: renderer, appearance: appearance.value, lookup: lookup)
                 .opacity(renderer.isReady(article.id) ? 1 : 0)
                 .allowsHitTesting(renderer.isReady(article.id))
                 .accessibilityHidden(!renderer.isReady(article.id))
             if renderer.hasFailed(article.id) {
                 LookupNotice(title: "词典页面暂时无法显示", message: "页面加载失败，请重试。") {
                     Button("重新加载") { renderer.retry() }.buttonStyle(LookupActionStyle())
-                }.padding(22)
-                    .reportCaptureHeight(measuresContent)
-            } else if !renderer.isReady(article.id) {
+                }.padding(isCapture ? 15 : 22)
+            } else if !renderer.isReady(article.id) && (!isCapture || showsDelayedLoading) {
+                // 热态 WebView 通常在 15ms 内就绪，取词模式延迟 150ms 再展示加载提示以避免瞬时闪动
                 DictionaryLoadingView(query: article.word, compact: isCapture)
             }
         }
-        .preference(key: CaptureContentHeights.self, value: readyHeightPreference)
-    }
-
-    /// 仅在网页完成样式注入并测得真实高度后上报结果高度，避免加载期上报固定假高度引发二次跳变
-    private var readyHeightPreference: [CaptureHeightPart: CapturePartHeight] {
-        guard let revision = measurementRevision, renderer.isReady(article.id),
-              let height = renderer.contentHeight, height > 0 else { return [:] }
-        return [.result: CapturePartHeight(revision: revision, height: height)]
+        .task(id: article.id) {
+            showsDelayedLoading = false
+            guard isCapture else { return }
+            do { try await Task.sleep(nanoseconds: 150_000_000) } catch { return }
+            if !Task.isCancelled && !renderer.isReady(article.id) {
+                showsDelayedLoading = true
+            }
+        }
     }
 }
 
 /// One renderer per lookup window, retained across the temporary empty/loading view.
 /// The window releases it when hidden; there is no global WebView pool.
 final class LocalArticleRenderer: ObservableObject {
-    @Published fileprivate(set) var contentHeight: CGFloat?
     fileprivate var view: WKWebView?
     fileprivate var coordinator: LocalWebCoordinator?
+    private var idleReleaseTask: Task<Void, Never>?
+    private static let idleLifetimeNanoseconds: UInt64 = 30_000_000_000
     fileprivate enum Presentation {
         case loading
         case ready(UUID)
         case failed(UUID)
     }
     @Published private var presentation = Presentation.loading
+
+    deinit {
+        idleReleaseTask?.cancel()
+    }
 
     func isReady(_ id: UUID) -> Bool {
         if case .ready(let readyID) = presentation {
@@ -77,30 +82,26 @@ final class LocalArticleRenderer: ObservableObject {
 
     // Navigation may start in updateNSView. Publish on the next main turn, and
     // reject notifications from a cleared or superseded document.
-    fileprivate func present(_ state: Presentation, articleID: UUID, initialHeight: CGFloat? = nil) {
+    fileprivate func present(_ state: Presentation, articleID: UUID) {
         let revision = coordinator?.presentationRevision
         DispatchQueue.main.async { [weak self] in
             guard let self, self.coordinator?.articleID == articleID,
                   self.coordinator?.presentationRevision == revision else { return }
-            if case .loading = state {
-                self.contentHeight = nil
-            } else if let initialHeight, initialHeight > 0 {
-                self.contentHeight = initialHeight
-            }
             self.presentation = state
         }
     }
 
     func retry() {
         guard let view else { return }
-        contentHeight = nil
         presentation = .loading
         coordinator?.retry(view)
     }
 
-    fileprivate func acquire(article: LocalArticle, appearance: ReadingAppearance, lookup: @escaping (String) -> Void, measuresContent: Bool) -> WKWebView {
+    fileprivate func acquire(article: LocalArticle, appearance: ReadingAppearance, lookup: @escaping (String) -> Void) -> WKWebView {
+        idleReleaseTask?.cancel()
+        idleReleaseTask = nil
         if let view, let coordinator {
-            coordinator.update(view, article: article, appearance: appearance, lookup: lookup, measuresContent: measuresContent)
+            coordinator.update(view, article: article, appearance: appearance, lookup: lookup)
             return view
         }
         #if DEBUG
@@ -110,8 +111,6 @@ final class LocalArticleRenderer: ObservableObject {
         let coordinator = LocalWebCoordinator()
         coordinator.renderer = self
         let configuration = WKWebViewConfiguration()
-        configuration.userContentController.add(ArticleHeightMessageHandler(coordinator),
-            contentWorld: .defaultClient, name: LocalWebCoordinator.heightMessageName)
         configuration.websiteDataStore = .nonPersistent()
         configuration.setURLSchemeHandler(coordinator, forURLScheme: LocalWebCoordinator.scheme)
         let view: WKWebView
@@ -127,11 +126,27 @@ final class LocalArticleRenderer: ObservableObject {
         view.setValue(false, forKey: "drawsBackground")
         self.view = view
         self.coordinator = coordinator
-        coordinator.update(view, article: article, appearance: appearance, lookup: lookup, measuresContent: measuresContent)
+        coordinator.update(view, article: article, appearance: appearance, lookup: lookup)
         return view
     }
 
+    /// 窗口隐藏或切换非本地词条时：第 0 秒立即卸载文档与音频释放页面内存，闲置满 30 秒彻底销毁 WebView 进程
+    func park() {
+        idleReleaseTask?.cancel()
+        idleReleaseTask = nil
+        guard let view else { return }
+        coordinator?.clear(view, unloadDocument: true)
+        presentation = .loading
+        idleReleaseTask = Task { @MainActor [weak self] in
+            do { try await Task.sleep(nanoseconds: Self.idleLifetimeNanoseconds) } catch { return }
+            guard !Task.isCancelled else { return }
+            self?.release()
+        }
+    }
+
     func release() {
+        idleReleaseTask?.cancel()
+        idleReleaseTask = nil
         guard let view else { return }
         #if DEBUG
         let memory = MemoryPhaseDiagnostics.Span("webview.release")
@@ -140,12 +155,9 @@ final class LocalArticleRenderer: ObservableObject {
         #endif
         coordinator?.clear(view, unloadDocument: false)
         view.navigationDelegate = nil
-        view.configuration.userContentController.removeScriptMessageHandler(
-            forName: LocalWebCoordinator.heightMessageName, contentWorld: .defaultClient)
         view.configuration.userContentController.removeAllUserScripts()
         self.view = nil
         coordinator = nil
-        contentHeight = nil
         presentation = .loading
     }
 }
@@ -155,13 +167,12 @@ private struct LocalArticleWebView: NSViewRepresentable {
     let renderer: LocalArticleRenderer
     let appearance: ReadingAppearance
     let lookup: (String) -> Void
-    let measuresContent: Bool
     func makeCoordinator() -> LocalArticleRenderer { renderer }
     func makeNSView(context: Context) -> WKWebView {
-        renderer.acquire(article: article, appearance: appearance, lookup: lookup, measuresContent: measuresContent)
+        renderer.acquire(article: article, appearance: appearance, lookup: lookup)
     }
     func updateNSView(_ view: WKWebView, context: Context) {
-        _ = renderer.acquire(article: article, appearance: appearance, lookup: lookup, measuresContent: measuresContent)
+        _ = renderer.acquire(article: article, appearance: appearance, lookup: lookup)
     }
     static func dismantleNSView(_ view: WKWebView, coordinator: LocalArticleRenderer) {
         // Drop the document and audio during loading, but keep the engine reusable.
@@ -170,20 +181,8 @@ private struct LocalArticleWebView: NSViewRepresentable {
     }
 }
 
-/// WebKit retains its message handler; the proxy keeps renderer ownership acyclic.
-private final class ArticleHeightMessageHandler: NSObject, WKScriptMessageHandler {
-    weak var coordinator: LocalWebCoordinator?
-    init(_ coordinator: LocalWebCoordinator) { self.coordinator = coordinator }
-    func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
-        coordinator?.receiveHeight(message)
-    }
-}
-
 fileprivate final class LocalWebCoordinator: NSObject, WKURLSchemeHandler, WKNavigationDelegate {
     static let scheme = LocalArticleDocument.scheme
-    static let heightMessageName = "odictArticleHeight"
-    private var measuresContent = false
-    private var observesHeight = false
     private static let log = Logger(subsystem: "com.touchany.odict.mac", category: "LocalArticle")
     private var article: LocalArticle?
     var articleID: UUID? { article?.id }
@@ -203,10 +202,8 @@ fileprivate final class LocalWebCoordinator: NSObject, WKURLSchemeHandler, WKNav
     #endif
 
     func update(_ view: WKWebView, article: LocalArticle, appearance: ReadingAppearance,
-                lookup: @escaping (String) -> Void, measuresContent: Bool) {
+                lookup: @escaping (String) -> Void) {
         self.lookup = lookup
-        let measurementChanged = self.measuresContent != measuresContent
-        self.measuresContent = measuresContent
         let css: String
         if lastAppearance == appearance {
             css = appearanceCSS
@@ -217,7 +214,6 @@ fileprivate final class LocalWebCoordinator: NSObject, WKURLSchemeHandler, WKNav
         let styleChanged = appearanceCSS != css
         appearanceCSS = css
         guard self.article?.id != article.id else {
-            if measurementChanged { updateHeightObservation(view) }
             if styleChanged, let pageURL,
                LocalArticleLink.isSameDocument(view.url, as: pageURL) {
                 view.evaluateJavaScript(appearanceScript) { _, error in
@@ -236,7 +232,6 @@ fileprivate final class LocalWebCoordinator: NSObject, WKURLSchemeHandler, WKNav
         LocalDictionaryDebug.trace("page.hidden.switch", articleID: article.id,
                                    "previous=\(self.article?.id.uuidString.lowercased() ?? "-")")
         #endif
-        stopHeightObservation(view)
         activeNavigation = nil
         view.stopLoading()
         cancelAll()
@@ -262,7 +257,6 @@ fileprivate final class LocalWebCoordinator: NSObject, WKURLSchemeHandler, WKNav
         #endif
         // Hide the previous surface synchronously before starting another navigation.
         view.isHidden = true
-        stopHeightObservation(view)
         activeNavigation = nil
         view.stopLoading()
         cancelAll()
@@ -350,16 +344,12 @@ fileprivate final class LocalWebCoordinator: NSObject, WKURLSchemeHandler, WKNav
         // A previous navigation's completion can arrive after webView.url already
         // points at the next document. Check navigation identity again after JS,
         // and flush layout with the final inline stylesheet before showing it.
-        // 在同一次样式回流检查中同步测算文档初始高度，使页面可见与真实高度在同一帧提交
         let ready = """
         (() => {
           \(appearanceScript)
-          if (document.readyState !== 'complete' || !document.getElementById('odict-local-overrides')?.sheet) return -1;
+          if (document.readyState !== 'complete' || !document.getElementById('odict-local-overrides')?.sheet) return false;
           void document.documentElement.offsetHeight;
-          const body = document.body, style = body ? getComputedStyle(body) : null;
-          const height = body ? Math.ceil(body.getBoundingClientRect().height
-            + (parseFloat(style.marginTop) || 0) + (parseFloat(style.marginBottom) || 0)) : 0;
-          return Math.max(1, height);
+          return true;
         })()
         """
         webView.evaluateJavaScript(ready) { [weak self, weak webView] result, error in
@@ -375,7 +365,7 @@ fileprivate final class LocalWebCoordinator: NSObject, WKURLSchemeHandler, WKNav
                 self.failPresentation()
                 return
             }
-            guard let rawHeight = (result as? NSNumber)?.doubleValue, rawHeight.isFinite, rawHeight > 0 else {
+            guard result as? Bool == true else {
                 self.failPresentation()
                 #if DEBUG
                 LocalDictionaryDebug.trace("page.notReady", articleID: self.article?.id)
@@ -384,10 +374,8 @@ fileprivate final class LocalWebCoordinator: NSObject, WKURLSchemeHandler, WKNav
             }
             self.activeNavigation = nil
             webView.isHidden = false
-            self.updateHeightObservation(webView)
-            let initialHeight = self.measuresContent ? CGFloat(min(100_000, ceil(rawHeight))) : nil
             if let id = self.article?.id {
-                self.renderer?.present(.ready(id), articleID: id, initialHeight: initialHeight)
+                self.renderer?.present(.ready(id), articleID: id)
             }
             #if DEBUG
             self.renderingMemory?.mark("visible")
@@ -395,63 +383,6 @@ fileprivate final class LocalWebCoordinator: NSObject, WKURLSchemeHandler, WKNav
             LocalDictionaryDebug.trace("page.visible", articleID: self.article?.id, "finalStylesReady=true")
             #endif
         }
-    }
-
-    fileprivate func receiveHeight(_ message: WKScriptMessage) {
-        guard measuresContent, let pageURL, message.frameInfo.isMainFrame,
-              LocalArticleLink.isSameDocument(message.frameInfo.request.url, as: pageURL),
-              let height = message.body as? Double, height.isFinite, height > 0,
-              let id = articleID else { return }
-        let revision = presentationRevision
-        DispatchQueue.main.async { [weak self] in
-            guard let self, self.measuresContent, self.articleID == id,
-                  self.presentationRevision == revision, self.renderer?.view?.isHidden == false else { return }
-            let bounded = CGFloat(min(100_000, ceil(height)))
-            if let renderer = self.renderer, renderer.contentHeight.map({ abs($0 - bounded) >= 1 }) ?? true {
-                renderer.contentHeight = bounded
-            }
-        }
-    }
-
-    private func stopHeightObservation(_ view: WKWebView) {
-        guard observesHeight else { return }
-        observesHeight = false
-        view.evaluateJavaScript("window.__odictHeightObservation?.stop(); delete window.__odictHeightObservation;",
-            in: nil, in: .defaultClient, completionHandler: nil)
-    }
-
-    private func updateHeightObservation(_ view: WKWebView) {
-        guard measuresContent else { stopHeightObservation(view); return }
-        guard let pageURL, LocalArticleLink.isSameDocument(view.url, as: pageURL),
-              let data = try? JSONSerialization.data(withJSONObject: [pageURL.absoluteString]) else { return }
-        let literal = String(decoding: data, as: UTF8.self)
-        // Isolated JS world: dictionary scripts cannot call the height bridge.
-        // Observe content changes without polling; one bounded timer per document.
-        let script = """
-        (() => {
-          if (location.href.split('#')[0] !== \(literal)[0] || !document.body) return;
-          window.__odictHeightObservation?.stop();
-          let timer = null, previous = 0;
-          const report = () => {
-            timer = null;
-            const body = document.body, style = getComputedStyle(body);
-            const height = Math.ceil(body.getBoundingClientRect().height
-              + (parseFloat(style.marginTop) || 0) + (parseFloat(style.marginBottom) || 0));
-            if (height > 0 && height !== previous) {
-              previous = height;
-              window.webkit.messageHandlers.odictArticleHeight.postMessage(height);
-            }
-          };
-          const observer = new ResizeObserver(() => {
-            if (timer === null) timer = setTimeout(report, 80);
-          });
-          observer.observe(document.body);
-          window.__odictHeightObservation = { stop() { observer.disconnect(); clearTimeout(timer); } };
-          report();
-        })()
-        """
-        observesHeight = true
-        view.evaluateJavaScript(script, in: nil, in: .defaultClient, completionHandler: nil)
     }
 
     private var appearanceScript: String {
@@ -486,7 +417,7 @@ fileprivate final class LocalWebCoordinator: NSObject, WKURLSchemeHandler, WKNav
     func retry(_ view: WKWebView) {
         guard let article, let appearance = lastAppearance, let lookup else { return }
         self.article = nil
-        update(view, article: article, appearance: appearance, lookup: lookup, measuresContent: measuresContent)
+        update(view, article: article, appearance: appearance, lookup: lookup)
     }
 
     private static func report(_ error: Error, event: String, kind: String) {

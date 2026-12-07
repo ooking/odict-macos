@@ -49,6 +49,11 @@ final class HoverLookupController {
         monitor.onFailure = { [weak self] error, anchor in
             let message: String
             switch error {
+            case .noText, .excludedTarget, .fallbackTargetUnavailable, .requestBusy, .secureInput,
+                 .accessibilityUnavailable, .accessibilityHitTestFailed, .accessibilityCallFailed,
+                 .securityInspectionFailed, .securityDepthExceeded:
+                // 悬停取词属于被动探索：在空白处、安全输入框或无文本控件上停留时静默忽略，不弹窗打断阅读
+                return
             case .ocrFailure(let failure):
                 let presentation = OCRFailurePresentation(failure)
                 message = presentation.message
@@ -60,19 +65,6 @@ final class HoverLookupController {
                 message = "本次取词等待超时。若正在进行首次文字识别或模型重建，可能需要几十秒，请稍后重新触发取词；也可使用选中取词或手动输入。"
             case .captureFailed:
                 message = "无法自动截取鼠标附近的文字，请使用截图取词框选需要查询的内容。"
-            case .noText:
-                message = "未识别到鼠标位置的文字，请使用截图取词框选需要查询的内容。"
-            case .secureInput:
-                message = "当前处于安全输入状态，已暂停自动取词。退出安全输入后，可使用截图取词。"
-            case .requestBusy:
-                message = "上一次取词仍在结束中，请稍后重试，或使用截图取词。"
-            case .excludedTarget:
-                message = "无法在当前窗口自动取词，请使用截图取词框选文字。"
-            case .fallbackTargetUnavailable:
-                message = "鼠标下的窗口已变化或被遮挡，请重试，或使用截图取词。"
-            case .accessibilityUnavailable, .accessibilityHitTestFailed, .accessibilityCallFailed,
-                 .securityInspectionFailed, .securityDepthExceeded:
-                message = "无法直接读取此处文字，请使用截图取词框选需要查询的内容。"
             case .tooLong:
                 message = "取词内容过长，请使用截图取词框选较小的文字区域。"
             case .recognitionFailed:

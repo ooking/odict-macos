@@ -10,8 +10,12 @@ struct LookupResultView: View {
     let openAISettings: () -> Void
     var isCapture = false
     var scrollsAIContent = true
-    @Environment(\.measuresLookupContent) private var measuresContent
     @StateObject private var localRenderer = LocalArticleRenderer()
+
+    /// 取词模式换词期间短暂复用上一词条渲染树，避免快速切换时闪现空白加载页
+    private var activeResult: LookupResult? {
+        model.result ?? (isCapture ? model.retainedCaptureResult : nil)
+    }
 
     var body: some View {
         Group {
@@ -28,8 +32,7 @@ struct LookupResultView: View {
                         DictionaryLoadingView(status: "正在读取历史结果…", compact: isCapture)
                     } else {
                         if let message = model.message {
-                            Text(message).font(AppTypography.secondary).foregroundColor(.secondary).padding(16)
-                                .reportCaptureHeight(measuresContent, part: .notice)
+                            Text(message).font(AppTypography.secondary).foregroundColor(.secondary).padding(isCapture ? 14 : 16)
                         }
                         AIResultView(model: model.ai, query: model.query, openSettings: openAISettings,
                             isPresentation: isCapture,
@@ -37,14 +40,13 @@ struct LookupResultView: View {
                             showsSource: isCapture || model.mode != .ai, scrollsContent: scrollsAIContent)
                     }
                 }
-            } else if model.result == nil && (model.isLoading || model.isSuggesting) {
+            } else if activeResult == nil && (model.isLoading || model.isSuggesting) {
                 DictionaryLoadingView(query: model.query, compact: isCapture)
-            } else if let article = model.localArticle, model.contentVisible {
+            } else if let article = activeResult?.local, model.contentVisible {
                 VStack(alignment: .leading, spacing: 0) {
                     LocalArticleView(article: article, renderer: localRenderer, isCapture: isCapture, lookup: { model.lookup($0) })
-                    if let notice = model.message {
+                    if let notice = model.message ?? activeResult?.notice {
                         Text(notice).font(AppTypography.secondary).foregroundColor(.secondary).padding(12)
-                            .reportCaptureHeight(measuresContent, part: .notice)
                     }
                 }
             } else {
@@ -55,17 +57,19 @@ struct LookupResultView: View {
             if !model.query.isEmpty { TranslationHistoryStatus(history: model.translationHistory).padding(12) }
         }
         .onChange(of: model.contentVisible) { visible in
-            if !visible { localRenderer.release() }
+            if !visible { localRenderer.park() }
         }
-        .onChange(of: model.mode) { _ in localRenderer.release() }
+        .onChange(of: model.mode) { mode in
+            if mode == .ai { localRenderer.release() }
+        }
         .onChange(of: model.isUsingAIForCurrentQuery) { active in
-            if active { localRenderer.release() }
+            if active { localRenderer.park() }
         }
-        .onChange(of: model.result?.system != nil) { system in
-            if system { localRenderer.release() }
+        .onChange(of: activeResult?.system != nil) { system in
+            if system { localRenderer.park() }
         }
-        .onChange(of: model.entry != nil) { online in
-            if online { localRenderer.release() }
+        .onChange(of: activeResult?.remote != nil) { online in
+            if online { localRenderer.park() }
         }
         .onDisappear { localRenderer.release() }
 
@@ -79,20 +83,20 @@ struct LookupResultView: View {
     private var detailPane: some View {
         ScrollViewReader { proxy in
             ScrollView {
-                VStack(alignment: .leading, spacing: 20) {
+                VStack(alignment: .leading, spacing: isCapture ? 12 : 20) {
                     if let status = model.captureStatus {
                         LookupNotice(title: "本次取词未完成",
                             message: status, icon: "text.viewfinder",
                             footnote: "关闭窗口后，可重新使用取词快捷键。") { EmptyView() }
-                    } else if let article = model.result?.system {
-                        ReadingText(article.word, bold: true, fixedSize: 30).textSelection(.enabled)
+                    } else if let article = activeResult?.system {
+                        ReadingText(article.word, bold: true, fixedSize: isCapture ? 21 : 30).textSelection(.enabled)
                         ReadingText(article.readingText)
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
                         Text("来源：macOS 系统词典").font(AppTypography.caption).foregroundColor(lookupSecondaryInk)
-                    } else if let entry = model.entry {
+                    } else if let entry = activeResult?.remote {
                         entryContent(entry)
-                        if let source = model.source {
+                        if let source = activeResult?.source {
                             Text("来源：" + source).font(AppTypography.caption).foregroundColor(lookupSecondaryInk)
                         }
                     } else if model.query.isEmpty {
@@ -101,7 +105,7 @@ struct LookupResultView: View {
                     if model.offersAITranslation {
                         aiTranslationOffer
                     } else if let message = model.message {
-                        if model.result != nil {
+                        if activeResult != nil {
                             Text(message).font(AppTypography.secondary).foregroundColor(lookupSecondaryInk)
                                 .fixedSize(horizontal: false, vertical: true)
                         } else {
@@ -114,12 +118,11 @@ struct LookupResultView: View {
                     }
                 }
                 .id("entry-top")
-                .padding(22)
+                .padding(isCapture ? 15 : 22)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .reportCaptureHeight(measuresContent)
             }
             // New entry starts at its heading instead of inheriting a long previous word's scroll position.
-            .onChange(of: model.entry?.word) { _ in proxy.scrollTo("entry-top", anchor: .top) }
+            .onChange(of: activeResult?.remote?.word) { _ in proxy.scrollTo("entry-top", anchor: .top) }
         }
     }
 
@@ -152,12 +155,12 @@ struct LookupResultView: View {
     }
 
     private func entryContent(_ entry: Entry) -> some View {
-        VStack(alignment: .leading, spacing: 16) {
-            VStack(alignment: .leading, spacing: 6) {
-                ReadingText(entry.word, bold: true, fixedSize: 30).textSelection(.enabled)
+        VStack(alignment: .leading, spacing: isCapture ? 11 : 16) {
+            VStack(alignment: .leading, spacing: isCapture ? 4 : 6) {
+                ReadingText(entry.word, bold: true, fixedSize: isCapture ? 21 : 30).textSelection(.enabled)
                     .fixedSize(horizontal: false, vertical: true)
                 if let phonetic = entry.phonetic, !phonetic.isEmpty {
-                    ReadingText(phonetic, fixedSize: 14).foregroundColor(lookupSecondaryInk).textSelection(.enabled)
+                    ReadingText(phonetic, fixedSize: isCapture ? 13 : 14).foregroundColor(lookupSecondaryInk).textSelection(.enabled)
                 }
             }
             if let translation = entry.translation, !translation.isEmpty { definition("中文释义", translation) }
