@@ -18,14 +18,14 @@ struct LookupResultView: View {
             if !model.contentVisible {
                 EmptyView()
             } else if model.captureIsBusy {
-                DictionaryLoadingView(status: model.captureStatus ?? "正在取词…")
+                DictionaryLoadingView(status: model.captureStatus ?? "正在取词…", compact: isCapture)
             } else if model.query.isEmpty, model.captureStatus == nil, !isCapture {
                 if scrollsAIContent { ScrollView { historyContent } }
                 else { historyContent }
             } else if (model.mode == .ai || model.isUsingAIForCurrentQuery) && model.captureStatus == nil {
                 VStack(spacing: 0) {
                     if model.isLoading {
-                        DictionaryLoadingView(status: "正在读取历史结果…")
+                        DictionaryLoadingView(status: "正在读取历史结果…", compact: isCapture)
                     } else {
                         if let message = model.message {
                             Text(message).font(AppTypography.secondary).foregroundColor(.secondary).padding(16)
@@ -38,10 +38,10 @@ struct LookupResultView: View {
                     }
                 }
             } else if model.result == nil && (model.isLoading || model.isSuggesting) {
-                DictionaryLoadingView()
+                DictionaryLoadingView(query: model.query, compact: isCapture)
             } else if let article = model.localArticle, model.contentVisible {
                 VStack(alignment: .leading, spacing: 0) {
-                    LocalArticleView(article: article, renderer: localRenderer, lookup: { model.lookup($0) })
+                    LocalArticleView(article: article, renderer: localRenderer, isCapture: isCapture, lookup: { model.lookup($0) })
                     if let notice = model.message {
                         Text(notice).font(AppTypography.secondary).foregroundColor(.secondary).padding(12)
                             .reportCaptureHeight(measuresContent, part: .notice)

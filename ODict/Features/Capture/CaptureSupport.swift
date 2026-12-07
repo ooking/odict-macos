@@ -108,6 +108,13 @@ enum CaptureText {
     }
 }
 
+/// 取词弹窗相对源文本矩形的放置方位，用于后续高度变化时锁住贴近源文本的一侧边缘
+enum CaptureAnchorPlacement: Equatable {
+    case below
+    case above
+    case side
+}
+
 enum CaptureGeometry {
     // Quartz global coordinates originate at the main display's top left.
     static func quartzRect(_ rect: CGRect, primaryTop: CGFloat) -> CGRect {
@@ -135,6 +142,67 @@ enum CaptureGeometry {
         let desiredY = below >= bottom ? below : anchor.maxY + 8
         let y = min(max(desiredY, bottom), max(bottom, visible.maxY - size.height - 8))
         return CGPoint(x: x, y: y)
+    }
+
+    /// 计算初始弹窗原点并记录相对源文本的方位，供后续动态高度调整时锁边使用
+    static func placedOrigin(size: CGSize, anchor: CGRect, visible: CGRect, hover: Bool) -> (origin: CGPoint, placement: CaptureAnchorPlacement) {
+        let origin = hover
+            ? hoverPanelOrigin(size: size, anchor: anchor, visible: visible)
+            : panelOrigin(size: size, anchor: anchor, visible: visible)
+        let placement: CaptureAnchorPlacement
+        if origin.y + size.height <= anchor.minY - 4 {
+            placement = .below
+        } else if origin.y >= anchor.maxY + 4 {
+            placement = .above
+        } else {
+            placement = .side
+        }
+        return (origin, placement)
+    }
+
+    /// 根据已有放置方位重算变高或变矮后的窗口矩形：在下方时锁顶边向下生长，在上方时锁底边向上生长，避免反向压过源单词
+    static func resizedFrame(current: CGRect, targetHeight: CGFloat, anchor: CGRect?,
+                             placement: CaptureAnchorPlacement?, visible: CGRect,
+                             hover: Bool) -> (frame: CGRect, placement: CaptureAnchorPlacement?) {
+        let available = visible.insetBy(dx: 8, dy: 8)
+        let width = current.width
+        let size = CGSize(width: width, height: targetHeight)
+        guard let anchor else {
+            var y = current.maxY - targetHeight
+            y = max(available.minY, min(y, available.maxY - targetHeight))
+            return (CGRect(x: current.minX, y: y, width: width, height: targetHeight), nil)
+        }
+        let resolvedPlacement = placement ?? placedOrigin(size: current.size, anchor: anchor, visible: visible, hover: hover).placement
+        let clampedX = min(max(current.minX, available.minX), max(available.minX, available.maxX - width))
+        switch resolvedPlacement {
+        case .below:
+            let belowY = anchor.minY - 8 - targetHeight
+            if belowY >= available.minY {
+                return (CGRect(x: clampedX, y: belowY, width: width, height: targetHeight), .below)
+            }
+            let aboveY = anchor.maxY + 8
+            if aboveY + targetHeight <= available.maxY {
+                return (CGRect(x: clampedX, y: aboveY, width: width, height: targetHeight), .above)
+            }
+        case .above:
+            let aboveY = anchor.maxY + 8
+            if aboveY + targetHeight <= available.maxY {
+                return (CGRect(x: clampedX, y: aboveY, width: width, height: targetHeight), .above)
+            }
+            let belowY = anchor.minY - 8 - targetHeight
+            if belowY >= available.minY {
+                return (CGRect(x: clampedX, y: belowY, width: width, height: targetHeight), .below)
+            }
+        case .side:
+            var y = current.maxY - targetHeight
+            y = max(available.minY, min(y, available.maxY - targetHeight))
+            let candidate = CGRect(x: current.minX, y: y, width: width, height: targetHeight)
+            if !candidate.intersects(anchor.insetBy(dx: -4, dy: -4)) {
+                return (candidate, .side)
+            }
+        }
+        let fallback = placedOrigin(size: size, anchor: anchor, visible: visible, hover: hover)
+        return (CGRect(origin: fallback.origin, size: size), fallback.placement)
     }
 }
 

@@ -3,8 +3,15 @@ import AppKit
 
 enum LookupWindowLayout {
     static let defaultSize = NSSize(width: 480, height: 600)
-    static let minimumCaptureHeight: CGFloat = 160
+    static let minimumCaptureHeight: CGFloat = 96
     static let minimumSize = NSSize(width: 440, height: 360)
+}
+
+/// 取词窗口单次排版的高度快照，用于区分加载占位高度与真实内容高度
+struct CaptureHeightMeasurement: Equatable {
+    var revision: Int
+    var height: CGFloat
+    var isPlaceholder: Bool
 }
 
 enum LookupPresentationMode {
@@ -32,7 +39,7 @@ struct LookupView: View {
     let dragWindow: (NSEvent) -> Void
     var togglePin: () -> Void = {}
     var openSetup: (SettingsCategory) -> Void = { _ in }
-    var contentHeightChanged: (CGFloat) -> Void = { _ in }
+    var contentHeightChanged: (CaptureHeightMeasurement) -> Void = { _ in }
 
     var body: some View {
         Group {
@@ -102,35 +109,61 @@ enum CaptureWindowSettings {
     }
 }
 
-private struct MeasuresLookupContent: EnvironmentKey {
-    static let defaultValue = false
+private struct CaptureMeasurementRevisionKey: EnvironmentKey {
+    static let defaultValue: Int? = nil
 }
 
 extension EnvironmentValues {
+    /// 非空时表示启用取词内容测高，并携带当前取词批次号以确保同高度换词仍触发回调
+    var captureMeasurementRevision: Int? {
+        get { self[CaptureMeasurementRevisionKey.self] }
+        set { self[CaptureMeasurementRevisionKey.self] = newValue }
+    }
+
     var measuresLookupContent: Bool {
-        get { self[MeasuresLookupContent.self] }
-        set { self[MeasuresLookupContent.self] = newValue }
+        captureMeasurementRevision != nil
     }
 }
 
-enum CaptureHeightPart: Hashable { case result, footer, notice }
+enum CaptureHeightPart: Hashable { case result, loading, footer, notice }
+
+struct CapturePartHeight: Equatable {
+    var revision: Int
+    var height: CGFloat
+}
 
 struct CaptureContentHeights: PreferenceKey {
-    static let defaultValue: [CaptureHeightPart: CGFloat] = [:]
-    static func reduce(value: inout [CaptureHeightPart: CGFloat], nextValue: () -> [CaptureHeightPart: CGFloat]) {
-        value.merge(nextValue(), uniquingKeysWith: max)
+    static let defaultValue: [CaptureHeightPart: CapturePartHeight] = [:]
+    static func reduce(value: inout [CaptureHeightPart: CapturePartHeight], nextValue: () -> [CaptureHeightPart: CapturePartHeight]) {
+        value.merge(nextValue()) { current, incoming in
+            if incoming.revision != current.revision {
+                return incoming.revision > current.revision ? incoming : current
+            }
+            return incoming.height >= current.height ? incoming : current
+        }
+    }
+}
+
+private struct CaptureHeightReporter: ViewModifier {
+    @Environment(\.captureMeasurementRevision) private var revision
+    let enabled: Bool
+    let part: CaptureHeightPart
+
+    func body(content: Content) -> some View {
+        content.background {
+            if enabled, let revision {
+                GeometryReader { geometry in
+                    Color.clear.preference(key: CaptureContentHeights.self,
+                        value: [part: CapturePartHeight(revision: revision, height: geometry.size.height)])
+                }
+            }
+        }
     }
 }
 
 extension View {
-    /// Read the natural content inside a scroll view, never the scroll viewport.
+    /// 读取滚动区域内部的自然内容高度，而非滚动视口高度
     func reportCaptureHeight(_ enabled: Bool, part: CaptureHeightPart = .result) -> some View {
-        background {
-            if enabled {
-                GeometryReader { geometry in
-                    Color.clear.preference(key: CaptureContentHeights.self, value: [part: geometry.size.height])
-                }
-            }
-        }
+        modifier(CaptureHeightReporter(enabled: enabled, part: part))
     }
 }

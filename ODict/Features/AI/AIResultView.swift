@@ -45,7 +45,8 @@ struct AIResultView: View {
                             .buttonStyle(.borderless).help("停止生成，保留已有内容").accessibilityLabel("停止生成")
                     }
                 }
-                if !model.hasStreamContent {
+                // 取词窗口开启自动测高时省去多行骨架占位，使首字到达时由小向大平滑延展
+                if !model.hasStreamContent && !(isPresentation && measuresContent) {
                     LookupSkeletonView(accessibilityText: "正在生成译文，回答将在此处显示")
                 }
             } else if model.isCancelled {
@@ -116,7 +117,8 @@ struct AIResultView: View {
                 }
             }
         }.padding(22).frame(maxWidth: .infinity, alignment: .leading)
-            .reportCaptureHeight(measuresContent)
+            .reportCaptureHeight(measuresContent,
+                part: model.isLoading && !model.hasStreamContent && model.answer == nil ? .loading : .result)
     }
 
     private func regenerate(_ source: String) {

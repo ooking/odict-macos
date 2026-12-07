@@ -25,10 +25,19 @@ final class LookupWindowController: NSObject, NSWindowDelegate {
     private let preferences: UserDefaults
     private static let sizeKey = "lookup.windowSize.v1"
     private static let captureHeightKey = "lookup.capture.manualHeight"
+    /// 静默预排版与慢查询占位过渡的最大等待阈值（120ms）
+    private static let stagingGraceInterval: TimeInterval = 0.12
     private var captureManualHeight = LookupWindowLayout.defaultSize.height
     private var normalSize = LookupWindowLayout.defaultSize
-    private var measuredContentHeight: CGFloat?
+    private var lastMeasurement: CaptureHeightMeasurement?
     private var pendingHeightUpdate: DispatchWorkItem?
+    private var pendingHeightIsPlaceholder = false
+    private var stagingTimeout: DispatchWorkItem?
+    private var isStaging = false
+    private var revealWantsKey = false
+    private var awaitingSettledResult = false
+    private var prefersSideAvoidance = false
+    private var anchorPlacement: CaptureAnchorPlacement?
     private var localClickMonitor: Any?
     private var globalClickMonitor: Any?
     private var userPositioned = false
@@ -52,7 +61,7 @@ final class LookupWindowController: NSObject, NSWindowDelegate {
     }
 
     private(set) var isHover = false
-    func contains(_ point: CGPoint) -> Bool { panel.isVisible && panel.frame.contains(point) }
+    func contains(_ point: CGPoint) -> Bool { panel.isVisible && !isStaging && panel.frame.contains(point) }
 
     var isCapture: Bool { presentation.mode == .capture }
     // A persistent capture window can still receive subsequent hover results.
@@ -63,7 +72,7 @@ final class LookupWindowController: NSObject, NSWindowDelegate {
     /// An ordered-in window may still be behind another app or on another Space.
     /// Nonactivating floating panels can own keyboard focus without activating ODict.
     var isPresentedForInteraction: Bool {
-        panel.isVisible && panel.isKeyWindow && panel.isOnActiveSpace
+        panel.isVisible && !isStaging && panel.isKeyWindow && panel.isOnActiveSpace
             && panel.occlusionState.contains(.visible)
             && (panel.isFloatingPanel || NSApp.isActive)
     }
@@ -159,18 +168,31 @@ final class LookupWindowController: NSObject, NSWindowDelegate {
         }
     }
 
-    private func position() {
-        if let anchor = anchor {
-            let screen = NSScreen.screens.max { left, right in
+    private func targetScreen() -> NSScreen? {
+        if let anchor {
+            return NSScreen.screens.max { left, right in
                 let l = left.frame.intersection(anchor), r = right.frame.intersection(anchor)
                 return (l.isNull ? 0 : l.width * l.height) < (r.isNull ? 0 : r.width * r.height)
-            } ?? NSScreen.main
-            guard let screen else { return }
+            } ?? panel.screen ?? NSScreen.main
+        }
+        return status.screen ?? panel.screen ?? NSScreen.main
+    }
+
+    private func clampedCaptureHeight(_ rawHeight: CGFloat, on screen: NSScreen) -> CGFloat {
+        let available = screen.visibleFrame.insetBy(dx: 8, dy: 8)
+        let maximumHeight = min(CaptureWindowSettings.maximumHeight(in: preferences), available.height)
+        return min(max(ceil(rawHeight), LookupWindowLayout.minimumCaptureHeight), maximumHeight)
+    }
+
+    private func position() {
+        if let anchor = anchor {
+            guard let screen = targetScreen() else { return }
             fitToScreen(screen)
-            let origin = isHover
-                ? CaptureGeometry.hoverPanelOrigin(size: panel.frame.size, anchor: anchor, visible: screen.visibleFrame)
-                : CaptureGeometry.panelOrigin(size: panel.frame.size, anchor: anchor, visible: screen.visibleFrame)
-            panel.setFrameOrigin(origin)
+            let placed = CaptureGeometry.placedOrigin(
+                size: panel.frame.size, anchor: anchor, visible: screen.visibleFrame,
+                hover: isHover || prefersSideAvoidance)
+            anchorPlacement = placed.placement
+            panel.setFrameOrigin(placed.origin)
             return
         }
         guard let anchor = status.anchor else { return }
@@ -181,51 +203,81 @@ final class LookupWindowController: NSObject, NSWindowDelegate {
         let x = min(max(anchor.midX - size.width / 2, visible.minX + 8), visible.maxX - size.width - 8)
         let top = min(anchor.minY - 6, visible.maxY - 6)
         let y = max(visible.minY + 8, top - size.height)
+        anchorPlacement = nil
         panel.setFrameOrigin(NSPoint(x: x, y: y))
     }
 
     func show(anchor: CGRect?, hover: Bool = false, mode: LookupPresentationMode = .manual) {
         let mode: LookupPresentationMode = hover ? .capture : mode
-        let updatingHover = hover && panel.isVisible && presentation.mode == .capture
+        let updatingHover = hover && panel.isVisible && !isStaging && presentation.mode == .capture
         let startsSession = !panel.isVisible || presentation.mode != mode
         if startsSession {
             userPositioned = false
+            anchorPlacement = nil
         }
         if presentation.mode != mode {
-            measuredContentHeight = nil
+            lastMeasurement = nil
             presentation.mode = mode
         }
+        if mode == .manual { cancelStaging() }
         updateHeightPolicy(restoresSize: startsSession)
-        captureAppearanceChanged()
         if mode == .manual { model.beginManual() }
         // Match native controls and WebKit's prefers-color-scheme to the white card.
         panel.appearance = mode == .capture ? NSAppearance(named: .aqua) : nil
         model.resume()
         LifecycleDiagnostics.record("lookup.show.begin", panel: panel)
+        // 保留悬停单词或选区真实的屏幕矩形，仅在缺少锚点时回退至鼠标坐标
         self.anchor = mode == .capture
-            ? CGRect(origin: NSEvent.mouseLocation, size: CGSize(width: 1, height: 1))
+            ? (anchor ?? CGRect(origin: NSEvent.mouseLocation, size: CGSize(width: 1, height: 1)))
             : anchor
-        isHover = hover && !panel.isKeyWindow
+        prefersSideAvoidance = hover
+        isHover = hover && (!panel.isKeyWindow || isStaging)
         panel.acceptsKeyboard = !isHover
         let acceptsSearchFocus = mode == .manual
         if model.acceptsSearchFocus != acceptsSearchFocus { model.acceptsSearchFocus = acceptsSearchFocus }
+
+        let currentRevision = model.captureRevision
+        let settledHeight: CGFloat? = (lastMeasurement?.revision == currentRevision && lastMeasurement?.isPlaceholder == false)
+            ? lastMeasurement?.height : nil
+        let shouldStage = mode == .capture && presentation.fitsContentHeight && !presentation.isPinned && settledHeight == nil
+
         if mode == .capture {
             if presentation.isPinned, let origin = pinnedCaptureOrigin {
+                cancelStaging()
+                captureAppearanceChanged()
                 panel.setFrameOrigin(origin)
                 if let screen = NSScreen.screens.first(where: { $0.frame.contains(origin) }) {
                     fitToScreen(screen)
                 }
                 constrainToScreen()
                 pinnedCaptureOrigin = panel.frame.origin
-            } else {
-                // Dragging alone does not pin: every new capture follows the pointer.
+            } else if shouldStage {
+                // 新查询真实高度尚未就绪时，先以透明穿透态预排版，就绪后一次性定帧显现
                 userPositioned = false
+                let width = CaptureWindowSettings.width(in: preferences)
+                panel.setContentSize(NSSize(width: width, height: LookupWindowLayout.minimumCaptureHeight))
+                position()
+                beginStaging(wantsKeyOnReveal: !hover)
+            } else {
+                // 同词复用或固定尺寸模式：直接应用确定高度与方位显现
+                cancelStaging()
+                userPositioned = false
+                if presentation.fitsContentHeight, let settledHeight, let screen = targetScreen() {
+                    let width = CaptureWindowSettings.width(in: preferences)
+                    panel.setContentSize(NSSize(width: width, height: clampedCaptureHeight(settledHeight, on: screen)))
+                }
+                captureAppearanceChanged()
                 position()
             }
-        } else if !userPositioned {
-            position()
+        } else {
+            captureAppearanceChanged()
+            if !userPositioned { position() }
         }
-        if hover {
+
+        if shouldStage {
+            if isHover { panel.makeFirstResponder(nil) }
+            panel.orderFrontRegardless()
+        } else if hover {
             if isHover { panel.makeFirstResponder(nil) }
             panel.orderFrontRegardless()
         } else if mode == .manual {
@@ -234,12 +286,73 @@ final class LookupWindowController: NSObject, NSWindowDelegate {
             panel.makeKeyAndOrderFront(nil)
         }
         updateClickMonitors()
-        if presentation.fitsContentHeight { scheduleHeightUpdate() }
+        if presentation.fitsContentHeight && !shouldStage && settledHeight != nil {
+            resizeToContent()
+        }
         status.highlight(true)
         LifecycleDiagnostics.record(updatingHover ? "lookup.hoverUpdated" : "lookup.show.end", panel: panel)
     }
 
+    /// 开启 120ms 静默预排版窗口期：面板透明且穿透鼠标，若超时仍未拿到真实高度则以紧凑加载态显现
+    private func beginStaging(wantsKeyOnReveal: Bool) {
+        isStaging = true
+        revealWantsKey = wantsKeyOnReveal
+        awaitingSettledResult = false
+        pendingHeightUpdate?.cancel()
+        pendingHeightUpdate = nil
+        pendingHeightIsPlaceholder = false
+        stagingTimeout?.cancel()
+        panel.alphaValue = 0
+        panel.ignoresMouseEvents = true
+        let expectedRevision = model.captureRevision
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, self.isStaging else { return }
+            self.stagingTimeout = nil
+            let fallback = (self.lastMeasurement?.revision == expectedRevision) ? self.lastMeasurement?.height : nil
+            self.awaitingSettledResult = true
+            self.commitStaging(usingHeight: fallback)
+        }
+        stagingTimeout = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.stagingGraceInterval, execute: work)
+    }
+
+    /// 结束静默预排版，按测得高度与单词锚点一次性定位并恢复可见与鼠标响应
+    private func commitStaging(usingHeight rawHeight: CGFloat?) {
+        stagingTimeout?.cancel()
+        stagingTimeout = nil
+        guard isStaging else { return }
+        isStaging = false
+        let wantsKey = revealWantsKey
+        revealWantsKey = false
+        if let screen = targetScreen() {
+            let width = CaptureWindowSettings.width(in: preferences)
+            let height = clampedCaptureHeight(rawHeight ?? LookupWindowLayout.minimumCaptureHeight, on: screen)
+            panel.setContentSize(NSSize(width: width, height: height))
+        }
+        position()
+        panel.ignoresMouseEvents = false
+        captureAppearanceChanged()
+        if wantsKey && !isHover {
+            panel.makeKeyAndOrderFront(nil)
+        }
+        updateClickMonitors()
+    }
+
+    private func cancelStaging() {
+        stagingTimeout?.cancel()
+        stagingTimeout = nil
+        revealWantsKey = false
+        awaitingSettledResult = false
+        if isStaging {
+            isStaging = false
+            panel.ignoresMouseEvents = false
+        }
+    }
+
     func promote() {
+        if isStaging {
+            commitStaging(usingHeight: lastMeasurement?.height)
+        }
         guard isHover else { return }
         isHover = false
         panel.acceptsKeyboard = true
@@ -251,9 +364,13 @@ final class LookupWindowController: NSObject, NSWindowDelegate {
     func hide(restoringSourceFocus: Bool = true) {
         LifecycleDiagnostics.record("lookup.hide.requested", panel: panel)
         stopClickMonitors()
+        cancelStaging()
         pendingHeightUpdate?.cancel()
         pendingHeightUpdate = nil
-        measuredContentHeight = nil
+        pendingHeightIsPlaceholder = false
+        lastMeasurement = nil
+        anchorPlacement = nil
+        prefersSideAvoidance = false
         model.acceptsSearchFocus = false
         panel.endEditing(for: nil)
         panel.makeFirstResponder(nil)
@@ -329,6 +446,7 @@ final class LookupWindowController: NSObject, NSWindowDelegate {
     }
 
     @objc private func captureAppearanceChanged() {
+        guard !isStaging else { return }
         panel.alphaValue = isCapture ? CaptureWindowSettings.alpha(in: preferences) : 1
     }
 
@@ -354,8 +472,11 @@ final class LookupWindowController: NSObject, NSWindowDelegate {
         panel.contentMinSize = NSSize(width: LookupWindowLayout.minimumSize.width,
             height: enabled ? LookupWindowLayout.minimumCaptureHeight : LookupWindowLayout.minimumSize.height)
         if !enabled {
+            cancelStaging()
             pendingHeightUpdate?.cancel()
             pendingHeightUpdate = nil
+            pendingHeightIsPlaceholder = false
+            captureAppearanceChanged()
             if changed || restoresSize {
                 let size = isCapture
                     ? NSSize(width: restoresSize ? CaptureWindowSettings.width(in: preferences) : panel.frame.width,
@@ -368,36 +489,67 @@ final class LookupWindowController: NSObject, NSWindowDelegate {
         }
     }
 
-    private func contentHeightChanged(_ height: CGFloat) {
-        guard height.isFinite, height > 0, presentation.fitsContentHeight else { return }
-        measuredContentHeight = min(height, 100_000)
-        scheduleHeightUpdate()
+    private func contentHeightChanged(_ measurement: CaptureHeightMeasurement) {
+        guard measurement.height.isFinite, measurement.height > 0, presentation.fitsContentHeight,
+              measurement.revision == model.captureRevision else { return }
+        var bounded = measurement
+        bounded.height = min(measurement.height, 100_000)
+        lastMeasurement = bounded
+
+        if isStaging {
+            // 预排版期间收到真实内容高度时立即定帧显现；占位高度仅保留供超时兜底
+            if !bounded.isPlaceholder {
+                commitStaging(usingHeight: bounded.height)
+            }
+            return
+        }
+
+        if bounded.isPlaceholder {
+            // 可见窗口换词或切换来源时，延迟应用占位高度；若 120ms 内真实结果到达则跳过中间缩回
+            scheduleHeightUpdate(delay: Self.stagingGraceInterval, isPlaceholder: true)
+        } else if pendingHeightIsPlaceholder || awaitingSettledResult {
+            pendingHeightUpdate?.cancel()
+            pendingHeightUpdate = nil
+            pendingHeightIsPlaceholder = false
+            awaitingSettledResult = false
+            resizeToContent()
+        } else {
+            scheduleHeightUpdate(delay: 0.08, isPlaceholder: false)
+        }
     }
 
-    private func scheduleHeightUpdate() {
-        guard panel.isVisible, presentation.fitsContentHeight, pendingHeightUpdate == nil else { return }
-        // Coalesce streaming/layout updates; retain at most one small pending item.
+    private func scheduleHeightUpdate(delay: TimeInterval = 0.08, isPlaceholder: Bool = false) {
+        guard panel.isVisible, !isStaging, presentation.fitsContentHeight else { return }
+        if pendingHeightUpdate != nil {
+            // 真实结果调度优先级高于占位延迟任务，但不重复创建常规流式节流任务
+            guard pendingHeightIsPlaceholder && !isPlaceholder else { return }
+            pendingHeightUpdate?.cancel()
+            pendingHeightUpdate = nil
+        }
+        pendingHeightIsPlaceholder = isPlaceholder
         let work = DispatchWorkItem { [weak self] in
             guard let self else { return }
             self.pendingHeightUpdate = nil
+            self.pendingHeightIsPlaceholder = false
             self.resizeToContent()
         }
         pendingHeightUpdate = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.08, execute: work)
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
     }
 
     private func resizeToContent() {
-        guard panel.isVisible, presentation.fitsContentHeight, !panel.inLiveResize, !isResizing,
-              let height = measuredContentHeight, let screen = panel.screen ?? NSScreen.main else { return }
-        let available = screen.visibleFrame.insetBy(dx: 8, dy: 8)
-        let maximumHeight = min(CaptureWindowSettings.maximumHeight(in: preferences), available.height)
-        let target = min(max(ceil(height), LookupWindowLayout.minimumCaptureHeight), maximumHeight)
+        guard panel.isVisible, !isStaging, presentation.fitsContentHeight, !panel.inLiveResize, !isResizing,
+              let measurement = lastMeasurement, measurement.revision == model.captureRevision,
+              let screen = panel.screen ?? targetScreen() else { return }
+        let target = clampedCaptureHeight(measurement.height, on: screen)
         guard abs(panel.frame.height - target) >= 1 else { return }
-        var frame = panel.frame
-        frame.origin.y = frame.maxY - target
-        frame.size.height = target
-        frame.origin.y = max(available.minY, min(frame.minY, available.maxY - target))
-        panel.setFrame(frame, display: true)
+        let followAnchor = isCapture && !userPositioned && !presentation.isPinned ? anchor : nil
+        let resized = CaptureGeometry.resizedFrame(
+            current: panel.frame, targetHeight: target,
+            anchor: followAnchor, placement: anchorPlacement,
+            visible: screen.visibleFrame, hover: isHover || prefersSideAvoidance)
+        if followAnchor != nil { anchorPlacement = resized.placement }
+        panel.setFrame(resized.frame, display: true)
         if presentation.isPinned { pinnedCaptureOrigin = panel.frame.origin }
     }
 
@@ -418,7 +570,7 @@ final class LookupWindowController: NSObject, NSWindowDelegate {
 
     private func handleOutsideClick(_ event: NSEvent) {
         guard panel.isVisible, isCapture, !presentation.isPinned,
-              !panel.frame.contains(NSEvent.mouseLocation) else { return }
+              isStaging || !panel.frame.contains(NSEvent.mouseLocation) else { return }
         // Native menus and child windows belong to the current interaction.
         if let window = event.window {
             if window.level >= .popUpMenu { return }
@@ -439,6 +591,7 @@ final class LookupWindowController: NSObject, NSWindowDelegate {
     }
 
     deinit {
+        stagingTimeout?.cancel()
         pendingHeightUpdate?.cancel()
         if let localClickMonitor { NSEvent.removeMonitor(localClickMonitor) }
         if let globalClickMonitor { NSEvent.removeMonitor(globalClickMonitor) }

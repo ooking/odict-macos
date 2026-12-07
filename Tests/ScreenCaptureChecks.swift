@@ -97,6 +97,49 @@ private struct ScreenCaptureChecks {
             }
         }
 
+        // 验证相对源单词方位的锁边生长：在下方时锁顶边向下延展，在上方时锁底边向上延展，始终不遮挡源单词
+        let screenVisible = CGRect(x: 0, y: 0, width: 1440, height: 900)
+        let upperWord = CGRect(x: 300, y: 680, width: 80, height: 24)
+        let compactBelow = CaptureGeometry.placedOrigin(
+            size: CGSize(width: 480, height: 100), anchor: upperWord, visible: screenVisible, hover: true)
+        precondition(compactBelow.placement == .below)
+        let compactBelowFrame = CGRect(origin: compactBelow.origin, size: CGSize(width: 480, height: 100))
+        let grownBelow = CaptureGeometry.resizedFrame(
+            current: compactBelowFrame, targetHeight: 340, anchor: upperWord,
+            placement: compactBelow.placement, visible: screenVisible, hover: true)
+        precondition(grownBelow.placement == .below && grownBelow.frame.maxY == compactBelowFrame.maxY
+                     && !grownBelow.frame.intersects(upperWord),
+                     "below-word resize must keep top edge fixed and grow downward")
+
+        let lowerWord = CGRect(x: 300, y: 80, width: 80, height: 24)
+        let compactAbove = CaptureGeometry.placedOrigin(
+            size: CGSize(width: 480, height: 100), anchor: lowerWord, visible: screenVisible, hover: true)
+        precondition(compactAbove.placement == .above)
+        let compactAboveFrame = CGRect(origin: compactAbove.origin, size: CGSize(width: 480, height: 100))
+        let grownAbove = CaptureGeometry.resizedFrame(
+            current: compactAboveFrame, targetHeight: 340, anchor: lowerWord,
+            placement: compactAbove.placement, visible: screenVisible, hover: true)
+        precondition(grownAbove.placement == .above && grownAbove.frame.minY == compactAboveFrame.minY
+                     && !grownAbove.frame.intersects(lowerWord),
+                     "above-word resize must keep bottom edge fixed and grow upward without covering the word")
+
+        let midLowWord = CGRect(x: 300, y: 200, width: 80, height: 24)
+        let startBelow = CaptureGeometry.placedOrigin(
+            size: CGSize(width: 480, height: 100), anchor: midLowWord, visible: screenVisible, hover: true)
+        precondition(startBelow.placement == .below)
+        let flippedAbove = CaptureGeometry.resizedFrame(
+            current: CGRect(origin: startBelow.origin, size: CGSize(width: 480, height: 100)),
+            targetHeight: 360, anchor: midLowWord, placement: startBelow.placement, visible: screenVisible, hover: true)
+        precondition(flippedAbove.placement == .above && !flippedAbove.frame.intersects(midLowWord),
+                     "overflowing below-word resize must flip above cleanly when room exists")
+
+        let centerWord = CGRect(x: 700, y: 450, width: 80, height: 24)
+        let tallSide = CaptureGeometry.resizedFrame(
+            current: CGRect(x: 700, y: 342, width: 480, height: 100),
+            targetHeight: 500, anchor: centerWord, placement: .below, visible: screenVisible, hover: true)
+        precondition(screenVisible.insetBy(dx: 8, dy: 8).contains(tallSide.frame) && !tallSide.frame.intersects(centerWord),
+                     "tall hover card near vertical center must step aside instead of covering the word")
+
         let suite = "com.touchany.odict.capture-checks.\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suite)!
         defer { defaults.removePersistentDomain(forName: suite) }

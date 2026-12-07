@@ -41,15 +41,41 @@ struct LookupSkeletonView: View {
 struct DictionaryLoadingView: View {
     @Environment(\.measuresLookupContent) private var measuresContent
     var status = "正在查询词典…"
+    var query = ""
+    var compact = false
+
+    private var compactTitle: String {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, status == "正在查询词典…" else { return status }
+        let preview = trimmed.count > 28 ? String(trimmed.prefix(28)) + "…" : trimmed
+        return "正在查询 “\(preview)”…"
+    }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 18) {
-            LookupSkeletonView(showsHeading: true, accessibilityText: status)
-            Text(status).font(AppTypography.secondary).foregroundColor(.secondary)
+        Group {
+            if compact {
+                // 取词弹窗慢查询使用紧凑单行提示，避免高大骨架屏造成窗口大幅跳变
+                HStack(spacing: 10) {
+                    ProgressView().controlSize(.small)
+                    Text(compactTitle)
+                        .font(AppTypography.secondary)
+                        .foregroundColor(lookupSecondaryInk)
+                        .lineLimit(3)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .padding(.horizontal, 20)
+                .padding(.vertical, 18)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            } else {
+                VStack(alignment: .leading, spacing: 18) {
+                    LookupSkeletonView(showsHeading: true, accessibilityText: status)
+                    Text(status).font(AppTypography.secondary).foregroundColor(.secondary)
+                }
+                .padding(22)
+            }
         }
-        .padding(22)
         .fixedSize(horizontal: false, vertical: measuresContent)
-        .reportCaptureHeight(measuresContent)
+        .reportCaptureHeight(measuresContent, part: .loading)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
 }

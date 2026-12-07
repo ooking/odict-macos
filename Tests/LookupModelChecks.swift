@@ -136,17 +136,23 @@ private struct LookupModelChecks {
         hoverModel.lookupHovered("echo")
         try await settled(hoverModel)
         precondition(hoverFixture.entryRequests == ["echo"], "duplicate hover must share its in-flight query")
+        let echoRevision = hoverModel.captureRevision
         hoverModel.lookupHovered(" echo ")
-        precondition(hoverModel.entry?.word == "echo" && !hoverModel.isLoading,
-                     "same visible hover must retain its answer without a loading flash")
+        precondition(hoverModel.entry?.word == "echo" && !hoverModel.isLoading
+                     && hoverModel.captureRevision == echoRevision,
+                     "same visible hover must retain its answer and revision without a loading flash")
         try await settled(hoverModel)
         precondition(hoverFixture.entryRequests == ["echo"], "same visible word must not request again")
         hoverModel.lookupHovered("next")
+        precondition(hoverModel.captureRevision != echoRevision, "new hover word must advance capture revision")
         try await settled(hoverModel)
         precondition(hoverModel.entry?.word == "next" && hoverFixture.entryRequests == ["echo", "next"])
         hoverModel.suspend()
+        let beforeCachedHover = hoverModel.captureRevision
         hoverModel.lookupHovered("next")
-        try await settled(hoverModel)
+        precondition(!hoverModel.isLoading && hoverModel.entry?.word == "next"
+                     && hoverModel.captureRevision != beforeCachedHover,
+                     "cached hover hit must resolve synchronously without entering loading state")
         precondition(hoverFixture.entryRequests.count == 2 && hoverModel.entry?.word == "next",
                      "hidden capture may restore a completed result from the bounded cache")
         hoverModel.sourcesChanged()

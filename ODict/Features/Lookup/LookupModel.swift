@@ -77,6 +77,7 @@ final class LookupModel: ObservableObject {
         ai.reset()
         result = nil; suggestions = []; selectedSuggestionIndex = nil; message = nil
         selectedMethod = value; sessionMethod = value
+        if captureContext { captureRevision &+= 1 }
         ai.selectProfile(value.aiProfileID)
         mode = value.isAI ? .ai : .dictionary
         contentVisible = true
@@ -112,6 +113,7 @@ final class LookupModel: ObservableObject {
         let text = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty, text.count <= AIConfiguration.maximumInput else { return }
         cancelRequests(); ai.reset()
+        if captureContext { captureRevision &+= 1 }
         result = nil; suggestions = []; selectedSuggestionIndex = nil; message = nil
         contentVisible = true; mode = .ai
         isUsingAIForCurrentQuery = selectedMethod == .automatic
@@ -203,6 +205,8 @@ final class LookupModel: ObservableObject {
     @Published private(set) var message: String?
     @Published private(set) var captureStatus: String?
     @Published private(set) var captureIsBusy = false
+    /// 标识取词窗口当前展示的内容批次，用于匹配异步排版高度与最新查询
+    @Published private(set) var captureRevision = 0
     @Published var focusRequest = UUID()
     @Published var acceptsSearchFocus = true
     private let dictionary: DictionaryLookupServing
@@ -279,7 +283,10 @@ final class LookupModel: ObservableObject {
 
     func presentCaptureStatus(_ text: String, busy: Bool, preservingManualInput: Bool = false) {
         contentVisible = true
-        if !preservingManualInput { captureContext = true }
+        if !preservingManualInput {
+            captureContext = true
+            captureRevision &+= 1
+        }
         ai.reset()
         cancelRequests()
         if !preservingManualInput { query = "" }
@@ -459,6 +466,7 @@ final class LookupModel: ObservableObject {
     func lookup(_ word: String? = nil, allowAI: Bool = true) {
         let source = (word ?? query).trimmingCharacters(in: .whitespacesAndNewlines)
         submittedSource = source.isEmpty ? nil : source
+        if captureContext { captureRevision &+= 1 }
         if !captureContext { manualQuery = source }
         if mode == .ai {
             if let word { query = word }
@@ -477,6 +485,17 @@ final class LookupModel: ObservableObject {
         message = nil
         guard !text.isEmpty else { return }
         if routeSentence(text, allowAI: allowAI) { return }
+        // 同步读取会话词典缓存，命中时直接呈现释义，避免切换至加载占位态引发高度跳变
+        let cacheKey = selectedMethod.id + "\u{0}" + text
+        if let cached = resultCache.value(for: cacheKey) {
+            #if DEBUG
+            MemoryPhaseDiagnostics.snapshot("dictionary.entry.syncCacheHit")
+            #endif
+            result = cached
+            message = cached.notice
+            rememberEntry(cached)
+            return
+        }
         let token = revision
         isLoading = true
         task = Task {

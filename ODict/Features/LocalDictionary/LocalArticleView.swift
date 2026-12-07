@@ -15,10 +15,12 @@ private final class ProfiledArticleWebView: WKWebView {
 /// Local presentation has its own lifecycle. It never consumes or mutates Entry,
 /// and preserves dictionary-specific tags, classes, and definition content.
 struct LocalArticleView: View {
-    @Environment(\.measuresLookupContent) private var measuresContent
+    @Environment(\.captureMeasurementRevision) private var measurementRevision
+    private var measuresContent: Bool { measurementRevision != nil }
     @ObservedObject private var appearance = ReadingAppearanceStore.shared
     let article: LocalArticle
     @ObservedObject var renderer: LocalArticleRenderer
+    var isCapture = false
     let lookup: (String) -> Void
     var body: some View {
         ZStack(alignment: .topLeading) {
@@ -30,19 +32,26 @@ struct LocalArticleView: View {
                 LookupNotice(title: "词典页面暂时无法显示", message: "页面加载失败，请重试。") {
                     Button("重新加载") { renderer.retry() }.buttonStyle(LookupActionStyle())
                 }.padding(22)
+                    .reportCaptureHeight(measuresContent)
             } else if !renderer.isReady(article.id) {
-                DictionaryLoadingView()
+                DictionaryLoadingView(query: article.word, compact: isCapture)
             }
         }
-        .preference(key: CaptureContentHeights.self,
-            value: measuresContent ? [.result: renderer.contentHeight] : [:])
+        .preference(key: CaptureContentHeights.self, value: readyHeightPreference)
+    }
+
+    /// 仅在网页完成样式注入并测得真实高度后上报结果高度，避免加载期上报固定假高度引发二次跳变
+    private var readyHeightPreference: [CaptureHeightPart: CapturePartHeight] {
+        guard let revision = measurementRevision, renderer.isReady(article.id),
+              let height = renderer.contentHeight, height > 0 else { return [:] }
+        return [.result: CapturePartHeight(revision: revision, height: height)]
     }
 }
 
 /// One renderer per lookup window, retained across the temporary empty/loading view.
 /// The window releases it when hidden; there is no global WebView pool.
 final class LocalArticleRenderer: ObservableObject {
-    @Published fileprivate(set) var contentHeight: CGFloat = 320
+    @Published fileprivate(set) var contentHeight: CGFloat?
     fileprivate var view: WKWebView?
     fileprivate var coordinator: LocalWebCoordinator?
     fileprivate enum Presentation {
@@ -68,18 +77,23 @@ final class LocalArticleRenderer: ObservableObject {
 
     // Navigation may start in updateNSView. Publish on the next main turn, and
     // reject notifications from a cleared or superseded document.
-    fileprivate func present(_ state: Presentation, articleID: UUID) {
+    fileprivate func present(_ state: Presentation, articleID: UUID, initialHeight: CGFloat? = nil) {
         let revision = coordinator?.presentationRevision
         DispatchQueue.main.async { [weak self] in
             guard let self, self.coordinator?.articleID == articleID,
                   self.coordinator?.presentationRevision == revision else { return }
-            if case .loading = state { self.contentHeight = 320 }
+            if case .loading = state {
+                self.contentHeight = nil
+            } else if let initialHeight, initialHeight > 0 {
+                self.contentHeight = initialHeight
+            }
             self.presentation = state
         }
     }
 
     func retry() {
         guard let view else { return }
+        contentHeight = nil
         presentation = .loading
         coordinator?.retry(view)
     }
@@ -131,6 +145,8 @@ final class LocalArticleRenderer: ObservableObject {
         view.configuration.userContentController.removeAllUserScripts()
         self.view = nil
         coordinator = nil
+        contentHeight = nil
+        presentation = .loading
     }
 }
 
@@ -334,12 +350,16 @@ fileprivate final class LocalWebCoordinator: NSObject, WKURLSchemeHandler, WKNav
         // A previous navigation's completion can arrive after webView.url already
         // points at the next document. Check navigation identity again after JS,
         // and flush layout with the final inline stylesheet before showing it.
+        // 在同一次样式回流检查中同步测算文档初始高度，使页面可见与真实高度在同一帧提交
         let ready = """
         (() => {
           \(appearanceScript)
-          if (document.readyState !== 'complete' || !document.getElementById('odict-local-overrides')?.sheet) return false;
+          if (document.readyState !== 'complete' || !document.getElementById('odict-local-overrides')?.sheet) return -1;
           void document.documentElement.offsetHeight;
-          return true;
+          const body = document.body, style = body ? getComputedStyle(body) : null;
+          const height = body ? Math.ceil(body.getBoundingClientRect().height
+            + (parseFloat(style.marginTop) || 0) + (parseFloat(style.marginBottom) || 0)) : 0;
+          return Math.max(1, height);
         })()
         """
         webView.evaluateJavaScript(ready) { [weak self, weak webView] result, error in
@@ -355,7 +375,7 @@ fileprivate final class LocalWebCoordinator: NSObject, WKURLSchemeHandler, WKNav
                 self.failPresentation()
                 return
             }
-            guard result as? Bool == true else {
+            guard let rawHeight = (result as? NSNumber)?.doubleValue, rawHeight.isFinite, rawHeight > 0 else {
                 self.failPresentation()
                 #if DEBUG
                 LocalDictionaryDebug.trace("page.notReady", articleID: self.article?.id)
@@ -365,7 +385,10 @@ fileprivate final class LocalWebCoordinator: NSObject, WKURLSchemeHandler, WKNav
             self.activeNavigation = nil
             webView.isHidden = false
             self.updateHeightObservation(webView)
-            if let id = self.article?.id { self.renderer?.present(.ready(id), articleID: id) }
+            let initialHeight = self.measuresContent ? CGFloat(min(100_000, ceil(rawHeight))) : nil
+            if let id = self.article?.id {
+                self.renderer?.present(.ready(id), articleID: id, initialHeight: initialHeight)
+            }
             #if DEBUG
             self.renderingMemory?.mark("visible")
             self.renderingMemory = nil
@@ -384,7 +407,7 @@ fileprivate final class LocalWebCoordinator: NSObject, WKURLSchemeHandler, WKNav
             guard let self, self.measuresContent, self.articleID == id,
                   self.presentationRevision == revision, self.renderer?.view?.isHidden == false else { return }
             let bounded = CGFloat(min(100_000, ceil(height)))
-            if let renderer = self.renderer, abs(renderer.contentHeight - bounded) >= 1 {
+            if let renderer = self.renderer, renderer.contentHeight.map({ abs($0 - bounded) >= 1 }) ?? true {
                 renderer.contentHeight = bounded
             }
         }

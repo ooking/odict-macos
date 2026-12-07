@@ -12,7 +12,7 @@ struct CaptureLookupView: View {
     let dragWindow: (NSEvent) -> Void
     @ObservedObject var presentation: LookupPresentation
     let togglePin: () -> Void
-    var contentHeightChanged: (CGFloat) -> Void = { _ in }
+    var contentHeightChanged: (CaptureHeightMeasurement) -> Void = { _ in }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -37,11 +37,22 @@ struct CaptureLookupView: View {
             }
             .reportCaptureHeight(presentation.fitsContentHeight, part: .footer)
         }
-        .environment(\.measuresLookupContent, presentation.fitsContentHeight)
+        .environment(\.captureMeasurementRevision, presentation.fitsContentHeight ? model.captureRevision : nil)
         .onPreferenceChange(CaptureContentHeights.self) { heights in
-            guard presentation.fitsContentHeight, let result = heights[.result], result > 0,
-                  let footer = heights[.footer] else { return }
-            contentHeightChanged(result + footer + (heights[.notice] ?? 0) + 1)
+            guard presentation.fitsContentHeight,
+                  let footer = heights[.footer]?.height, footer > 0 else { return }
+            let revision = model.captureRevision
+            let aiWaitingFirstToken = (model.mode == .ai || model.isUsingAIForCurrentQuery)
+                && model.ai.isLoading && !model.ai.hasStreamContent && model.ai.answer == nil
+            let modelBusy = model.captureIsBusy || model.isLoading || model.isSuggesting || aiWaitingFirstToken
+            if !modelBusy, let result = heights[.result], result.revision == revision, result.height > 0 {
+                let notice = (heights[.notice]?.revision == revision ? heights[.notice]?.height : nil) ?? 0
+                contentHeightChanged(CaptureHeightMeasurement(
+                    revision: revision, height: result.height + footer + notice + 1, isPlaceholder: false))
+            } else if let loading = heights[.loading], loading.revision == revision, loading.height > 0 {
+                contentHeightChanged(CaptureHeightMeasurement(
+                    revision: revision, height: loading.height + footer + 1, isPlaceholder: true))
+            }
         }
         .background(Color.white)
         // Reuse the result's top inset rather than adding a title bar or height.
