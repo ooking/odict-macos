@@ -31,8 +31,9 @@ private enum Fixture {
         precondition(status == Z_OK)
         return Data([2,0,0,0]) + number(UInt64(MDXCompression.checksum(data)), 4) + encoded.prefix(Int(size))
     }
-    static func write(_ records: [(String, String)], to url: URL) throws {
-        let xml = "<Dictionary GeneratedByEngineVersion=\"2.0\" Encoding=\"UTF-8\" Encrypted=\"0\" KeyCaseSensitive=\"No\" StripKey=\"No\" Title=\"Fixture\"/>\0"
+    static func write(_ records: [(String, String)], to url: URL, stripKeys: Bool = false) throws {
+        let strip = stripKeys ? "Yes" : "No"
+        let xml = "<Dictionary GeneratedByEngineVersion=\"2.0\" Encoding=\"UTF-8\" Encrypted=\"0\" KeyCaseSensitive=\"No\" StripKey=\"\(strip)\" Title=\"Fixture\"/>\0"
         let header = xml.data(using: .utf16LittleEndian)!
         var bytes = number(UInt64(header.count), 4) + header
         var checksum = MDXCompression.checksum(header).littleEndian
@@ -74,6 +75,25 @@ private final class FixtureSystemDictionary: SystemDictionaryServing {
         do { try await run(); print("PASS: local dictionary checks") }
         catch { print("FAIL:",error.localizedDescription); exit(1) }
     }
+    static func verifySpelling(in folder: URL) throws {
+        let path = folder.appendingPathComponent("spelling.fixture")
+        let variants = (1...36).map { ("air" + String(repeating: "-", count: $0) + "port", "variant") }
+        try Fixture.write(variants + [("airport", "first"), ("airport", "second"),
+                                     ("good-", "@@@LINK=good"), ("good", "positive")],
+                          to: path, stripKeys: true)
+        let reader = try MDXReader(url: path)
+        for prefix in [true, false] {
+            let words = try reader.words("airport", prefix: prefix, limit: 2)
+            try require(words == ["airport", "air-port"], "literal candidate beyond limit")
+        }
+        let senses = try reader.articles("airport")
+        try require(senses.map { $0.1 } == ["first", "second"], "preserve exact homographs beyond variant cap")
+        let fallback = try reader.articles("air port")
+        try require(!fallback.isEmpty && fallback.count <= 32, "bounded normalized fallback")
+        let redirect = try reader.articles("good-")
+        try require(redirect.first?.1 == "positive", "redirect to same normalized key")
+    }
+
     static func run() async throws {
         try LocalArticleDocumentChecks.run()
         let oxford = """
@@ -144,6 +164,7 @@ private final class FixtureSystemDictionary: SystemDictionaryServing {
         let firstPath = folder.appendingPathComponent("first.mdx"), secondPath = folder.appendingPathComponent("second.mdx")
         try Fixture.write([("apple","<p>first</p>"),("apply","<p>apply</p>"),("cycle","@@@LINK=cycle"),("redirect","@@@LINK=apple")],to:firstPath)
         try Fixture.write([("app","<p>exact</p>"),("apple","<p>second</p>")],to:secondPath)
+        try verifySpelling(in: folder)
         let reader = try MDXReader(url:firstPath)
         let firstArticle = try reader.articles("APPLE")
         try require(firstArticle.first?.1 == "<p>first</p>","case-insensitive cross-block read")

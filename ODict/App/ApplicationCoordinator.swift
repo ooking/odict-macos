@@ -87,8 +87,8 @@ final class ApplicationCoordinator: NSObject {
             if self.lookup.isVisible, self.model.captureIsBusy {
                 self.model.presentCaptureStatus("已取消截图取词", busy: false)
             }
-            if let pid = self.captureOriginPID {
-                NSRunningApplication(processIdentifier: pid)?.activate(options: .activateIgnoringOtherApps)
+            if let pid = self.captureOriginPID, let source = NSRunningApplication(processIdentifier: pid) {
+                self.activateSource(source)
             }
         }
         return coordinator
@@ -165,8 +165,18 @@ final class ApplicationCoordinator: NSObject {
         guard restoringSourceFocus, !isStopping, NSApp.isActive, !settings.isVisible,
               let pid = lastExternalPID,
               let source = NSRunningApplication(processIdentifier: pid), !source.isTerminated else { return }
-        let restored = source.activate(options: .activateIgnoringOtherApps)
+        let restored = activateSource(source)
         LifecycleDiagnostics.record(restored ? "lookup.focusRestored" : "lookup.focusRestoreFailed")
+    }
+
+    @discardableResult
+    private func activateSource(_ source: NSRunningApplication) -> Bool {
+        if #available(macOS 14.0, *) {
+            NSApp.yieldActivation(to: source)
+            return source.activate(options: [])
+        } else {
+            return source.activate(options: .activateIgnoringOtherApps)
+        }
     }
 
     private func showSettings(ai: Bool = false, category: SettingsCategory? = nil) {

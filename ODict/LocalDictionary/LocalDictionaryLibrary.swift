@@ -48,7 +48,7 @@ actor LocalDictionaryLibrary {
         return article
     }
     func words(_ query: String, in dictionary: LocalDictionaryConfiguration, exact: Bool) throws -> [Suggestion] {
-        try reader(dictionary.mdxPath).words(query, prefix: !exact, limit: exact ? 1 : 10).map {
+        try reader(dictionary.mdxPath).words(query, prefix: !exact, limit: 10).map {
             Suggestion(word: $0, phonetic: nil, translationPreview: nil, translation: nil)
         }
     }

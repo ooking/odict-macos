@@ -207,10 +207,19 @@ final class MDXReader {
         }
         return low
     }
+    // Among equal index keys prefer the exact spelling, then a case-only variant.
+    private func spellingRank(_ word: String, query: String, foldedQuery: String) -> Int {
+        if word == query { return 2 }
+        if !caseSensitive && word.lowercased() == foldedQuery { return 1 }
+        return 0
+    }
+
     func words(_ query: String, prefix: Bool, limit: Int = 10) throws -> [String] {
         let key = normalized(query)
-        guard !key.isEmpty else { return [] }
+        guard !key.isEmpty, limit > 0 else { return [] }
         var result: [String] = [], seen = Set<String>()
+        var bestRank = 0
+        let foldedQuery = query.lowercased()
         var block = firstBlock(key)
         while block < keyBlocks.count {
             try Task.checkCancellation()
@@ -220,9 +229,18 @@ final class MDXReader {
             } else if less(key, info.first) { break }
             for entry in try keys(block) {
                 let candidate = normalized(entry.word)
-                if prefix ? candidate.hasPrefix(key) : candidate == key {
-                    if seen.insert(entry.word).inserted { result.append(entry.word) }
-                    if result.count >= limit { return result }
+                // Equal index keys can span blocks. Keep looking for the literal
+                // spelling even after the candidate limit is filled by variants.
+                if result.count == limit && (bestRank == 2 || less(key, candidate)) { return result }
+                guard prefix ? candidate.hasPrefix(key) : candidate == key else { continue }
+                let rank = candidate == key ? spellingRank(entry.word, query: query, foldedQuery: foldedQuery) : 0
+                if rank > bestRank {
+                    bestRank = rank
+                    if result.count == limit { result.removeLast() }
+                    seen.insert(entry.word)
+                    result.insert(entry.word, at: 0)
+                } else if result.count < limit, seen.insert(entry.word).inserted {
+                    result.append(entry.word)
                 }
             }
             block += 1
@@ -233,10 +251,20 @@ final class MDXReader {
         let key = normalized(query)
         guard !key.isEmpty else { return [] }
         var block = firstBlock(key), result: [(Key, UInt64)] = []
+        var bestRank = 0
+        let foldedQuery = query.lowercased()
         while block < keyBlocks.count, !less(key, keyBlocks[block].first) {
             let entries = try keys(block)
             for index in entries.indices where normalized(entries[index].word) == key {
                 let entry = entries[index]
+                // MDD paths keep their existing matching and normalization rules.
+                let rank = resource ? 0 : spellingRank(entry.word, query: query, foldedQuery: foldedQuery)
+                if rank < bestRank { continue }
+                if rank > bestRank {
+                    bestRank = rank
+                    result.removeAll(keepingCapacity: true)
+                }
+                guard result.count < 32 else { continue }
                 var next = entries[(index + 1)...].first(where: { $0.offset > entry.offset })?.offset
                 var following = block + 1
                 while next == nil && following < keyBlocks.count {
@@ -248,7 +276,7 @@ final class MDXReader {
                     throw LocalDictionaryError.invalid("词条长度异常")
                 }
                 result.append((entry, end))
-                if result.count >= 32 { return result }
+                if result.count == 32 && (resource || bestRank == 2) { return result }
             }
             block += 1
         }
@@ -291,7 +319,7 @@ final class MDXReader {
         var bytes = 0
         while let current = pending.popLast() {
             try Task.checkCancellation()
-            guard visited.insert(normalized(current)).inserted else { continue }
+            guard visited.insert(current).inserted else { continue }
             guard visited.count <= 32 else { throw LocalDictionaryError.invalid("词条跳转过多") }
             for (key, end) in try matches(current) where offsets.insert(key.offset).inserted {
                 let html = try text(record(from: key.offset, to: end))
