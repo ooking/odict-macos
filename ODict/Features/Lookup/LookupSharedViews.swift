@@ -35,7 +35,8 @@ struct LookupFooter<Trailing: View>: View {
             }
             trailing()
         }
-        .padding(.horizontal, 18).padding(.vertical, 5)
+        .padding(.horizontal, showsCaptureTools ? MainLookupStyle.inset : 18)
+        .padding(.vertical, showsCaptureTools ? 8 : 5)
         .background { LookupDragArea(drag: dragWindow) }
     }
 

@@ -1,6 +1,25 @@
 import SwiftUI
 import AppKit
 
+enum MainLookupStyle {
+    static let inset: CGFloat = 16
+    static let shape = RoundedRectangle(cornerRadius: 8, style: .continuous)
+    static let border = Color.primary.opacity(0.09)
+}
+
+struct LookupRowStyle: ButtonStyle {
+    let hovered: Bool
+    var selected = false
+
+    func makeBody(configuration: Configuration) -> some View {
+        let intensity = configuration.isPressed ? 0.10 : (hovered ? 0.05 : 0)
+        return configuration.label
+            .background(MainLookupStyle.shape.fill(
+                selected ? Color.accentColor.opacity(0.12 + intensity) : Color.primary.opacity(intensity)
+            ))
+    }
+}
+
 /// Manual lookup owns its composer, suggestions and history navigation.
 struct MainLookupView: View {
     @ObservedObject var model: LookupModel
@@ -17,16 +36,16 @@ struct MainLookupView: View {
     var body: some View {
         VStack(spacing: 0) {
             header
-            Divider()
+            Divider().opacity(0.65)
             if model.mode == .ai {
                 // One scroll surface keeps the full read-only source reachable without
                 // allowing a long source to push the answer outside the window.
                 ScrollViewReader { proxy in
                     ScrollView {
                         VStack(spacing: 0) {
-                            aiComposer.padding(.horizontal, 16).padding(.vertical, 12)
+                            aiComposer.padding(.horizontal, MainLookupStyle.inset).padding(.vertical, 12)
                                 .id("ai-composer")
-                            Divider()
+                            Divider().opacity(0.65)
                             LookupResultView(model: model, openSettings: openSettings,
                                 openAISettings: openAISettings, scrollsAIContent: false)
                         }
@@ -41,7 +60,7 @@ struct MainLookupView: View {
                     HStack(alignment: .top, spacing: 0) {
                         if model.hasMultipleSuggestions {
                             candidateSidebar.frame(width: min(220, geometry.size.width * 0.36))
-                            Divider()
+                            Divider().opacity(0.65)
                         }
                         LookupResultView(model: model, openSettings: openSettings,
                             openAISettings: openAISettings)
@@ -49,12 +68,12 @@ struct MainLookupView: View {
                     }
                 }
             }
-            Divider()
+            Divider().opacity(0.65)
             LookupFooter(model: model, openSettings: openSettings, openAISettings: openAISettings,
                 captureSelection: captureSelection, captureScreenshot: captureScreenshot, dragWindow: dragWindow) {
                 Menu {
                     Button("退出 ODict") { NSApplication.shared.terminate(nil) }.keyboardShortcut("q")
-                } label: { Image(systemName: "ellipsis.circle").font(.system(size: 14)).frame(width: 22, height: 28) }
+                } label: { Image(systemName: "ellipsis.circle").font(.system(size: 14)).frame(width: 28, height: 28) }
                     .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
                     .foregroundColor(lookupSecondaryInk).help("更多").accessibilityLabel("更多操作")
             }
@@ -62,7 +81,7 @@ struct MainLookupView: View {
     }
 
     private var header: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .center, spacing: 8) {
                 TranslationMethodPicker(model: model, beforeSelection: editQuery)
                 Spacer().allowsHitTesting(false)
@@ -71,7 +90,7 @@ struct MainLookupView: View {
             .frame(maxWidth: .infinity, minHeight: 28, maxHeight: 28, alignment: .leading)
             .background { LookupDragArea(drag: dragWindow) }
             if model.mode != .ai { searchBar }
-        }.padding(.horizontal, 16).padding(.vertical, 12)
+        }.padding(.horizontal, MainLookupStyle.inset).padding(.vertical, 12)
     }
 
     private var aiComposer: some View {
@@ -85,7 +104,7 @@ struct MainLookupView: View {
     }
 
     private var searchBar: some View {
-        HStack(spacing: 10) {
+        HStack(spacing: 8) {
             Image(systemName: "magnifyingglass").font(.system(size: 16)).foregroundColor(lookupSecondaryInk)
             CandidateSearchField(text: model.query, changed: { text, composing in
                 editQuery()
@@ -107,20 +126,20 @@ struct MainLookupView: View {
                 .help("清空").accessibilityLabel("清空输入")
             }
         }
-        .padding(.horizontal, 12).padding(.vertical, 9)
-        .background(Color.primary.opacity(0.05)).cornerRadius(10)
-        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(
-            searchFocused ? Color.accentColor.opacity(0.4) : Color.primary.opacity(0.08), lineWidth: 1
+        .padding(.horizontal, 12).padding(.vertical, 8)
+        .background(MainLookupStyle.shape.fill(Color(nsColor: .textBackgroundColor).opacity(0.72)))
+        .overlay(MainLookupStyle.shape.strokeBorder(
+            searchFocused ? Color.accentColor.opacity(0.65) : MainLookupStyle.border, lineWidth: 1
         ))
     }
 
     private var candidateSidebar: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("候选词").font(AppTypography.caption).foregroundColor(lookupSecondaryInk)
-                .padding(.horizontal, 16).padding(.top, 16)
+            Text("候选词").font(.system(size: 13, weight: .semibold)).foregroundColor(lookupSecondaryInk)
+                .padding(.horizontal, MainLookupStyle.inset).padding(.top, 16)
             ScrollViewReader { proxy in
                 ScrollView {
-                    VStack(spacing: 3) {
+                    VStack(spacing: 4) {
                         ForEach(model.suggestions) { item in
                             CandidateRow(item: item, selected: model.selectedSuggestion?.word == item.word) {
                                 model.selectSuggestion(item.word)
@@ -145,21 +164,23 @@ private struct CandidateRow: View {
 
     var body: some View {
         Button(action: action) {
-            HStack(spacing: 0) {
-                RoundedRectangle(cornerRadius: 2).fill(selected ? Color.accentColor : .clear).frame(width: 3)
-                VStack(alignment: .leading, spacing: 5) {
-                    ReadingText(item.word, bold: true, fixedSize: 16).foregroundColor(.primary)
-                        .lineLimit(2)
-                    if let text = item.translationPreview ?? item.translation {
-                        ReadingText(text, fixedSize: 13).foregroundColor(lookupSecondaryInk).lineLimit(2)
-                    }
-                }.padding(.horizontal, 12).padding(.vertical, 11).frame(maxWidth: .infinity, alignment: .leading)
+            VStack(alignment: .leading, spacing: 4) {
+                ReadingText(item.word, bold: true, fixedSize: 15).foregroundColor(.primary)
+                    .lineLimit(2)
+                if let text = item.translationPreview ?? item.translation {
+                    ReadingText(text, fixedSize: 13).foregroundColor(lookupSecondaryInk).lineLimit(2)
+                }
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
             .fixedSize(horizontal: false, vertical: true)
-            .background(selected ? Color.accentColor.opacity(0.23) : Color.primary.opacity(hovered ? 0.08 : 0))
-            .cornerRadius(8).contentShape(Rectangle())
+            .padding(8)
+            .overlay(alignment: .leading) {
+                if selected { Capsule().fill(Color.accentColor).frame(width: 2, height: 16) }
+            }
+            .contentShape(Rectangle())
         }
-        .buttonStyle(.plain).onHover { hovered = $0 }
+        .buttonStyle(LookupRowStyle(hovered: hovered, selected: selected))
+        .onHover { hovered = $0 }
         .accessibilityValue(selected ? "已选中" : "")
     }
 }

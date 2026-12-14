@@ -77,7 +77,7 @@ struct LookupResultView: View {
 
     private var historyContent: some View {
         TranslationHistoryView(history: model.translationHistory, select: model.openHistory,
-            openSettings: openSettings, clear: model.clearHistory).padding(16)
+            openSettings: openSettings, clear: model.clearHistory).padding(MainLookupStyle.inset)
     }
 
     private var detailPane: some View {
@@ -118,7 +118,7 @@ struct LookupResultView: View {
                     }
                 }
                 .id("entry-top")
-                .padding(isCapture ? 15 : 22)
+                .padding(isCapture ? 15 : MainLookupStyle.inset)
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
             // New entry starts at its heading instead of inheriting a long previous word's scroll position.
@@ -156,7 +156,7 @@ struct LookupResultView: View {
 
     private func entryContent(_ entry: Entry) -> some View {
         VStack(alignment: .leading, spacing: isCapture ? 11 : 16) {
-            VStack(alignment: .leading, spacing: isCapture ? 4 : 6) {
+            VStack(alignment: .leading, spacing: isCapture ? 4 : 8) {
                 ReadingText(entry.word, bold: true, fixedSize: isCapture ? 21 : 30).textSelection(.enabled)
                     .fixedSize(horizontal: false, vertical: true)
                 if let phonetic = entry.phonetic, !phonetic.isEmpty {
@@ -170,7 +170,7 @@ struct LookupResultView: View {
             }
             if !entry.inflections.isEmpty {
                 Divider()
-                VStack(alignment: .leading, spacing: 9) {
+                VStack(alignment: .leading, spacing: isCapture ? 9 : 8) {
                     ForEach(Array(entry.inflections.enumerated()), id: \.offset) { _, form in
                         HStack(alignment: .firstTextBaseline, spacing: 12) {
                             Text(form.typeName).font(AppTypography.caption).foregroundColor(lookupSecondaryInk)
@@ -192,7 +192,7 @@ struct LookupResultView: View {
     }
 
     private func definition(_ title: String, _ text: String) -> some View {
-        VStack(alignment: .leading, spacing: 9) {
+        VStack(alignment: .leading, spacing: isCapture ? 9 : 8) {
             sectionTitle(title)
             ReadingText(text)
                 .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
@@ -206,9 +206,9 @@ struct RecentLookupHeader: View {
     let clear: () -> Void
 
     var body: some View {
-        HStack {
+        HStack(spacing: 8) {
             Text("最近查过")
-                .font(.system(size: 12, weight: .medium))
+                .font(.system(size: 13, weight: .semibold))
             Spacer()
             if isSaving {
                 ProgressView().controlSize(.small).help("正在保存历史记录")

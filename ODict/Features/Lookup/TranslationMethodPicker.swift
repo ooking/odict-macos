@@ -30,7 +30,7 @@ struct TranslationMethodPicker: View {
             .pickerStyle(.inline)
             .labelsHidden()
         } label: {
-            HStack(spacing: 5) {
+            HStack(spacing: compact ? 5 : 8) {
                 Image(systemName: "arrow.triangle.swap")
                 Text(model.methodTitle).lineLimit(1).truncationMode(.middle)
             }

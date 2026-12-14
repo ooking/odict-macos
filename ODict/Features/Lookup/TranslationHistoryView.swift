@@ -15,13 +15,14 @@ struct TranslationHistoryView: View {
             TranslationHistoryStatus(history: history)
             if history.isLoading { ProgressView().controlSize(.small) }
             if history.groups.isEmpty && !history.isLoading {
-                LookupEmptyState(subtitle: "输入单词查释义，输入句子看翻译", openSettings: openSettings)
+                emptyHistory
             }
             LazyVStack(spacing: 4) {
                 ForEach(history.groups) { group in
                     TranslationHistoryRow(group: group, action: { select(group) }, delete: { history.delete(group) })
                 }
             }
+            .padding(.horizontal, -8)
         }
         .onAppear { history.load() }
         .confirmationDialog("清除所有查询历史？", isPresented: $confirmClear, titleVisibility: .visible) {
@@ -30,6 +31,28 @@ struct TranslationHistoryView: View {
         } message: {
             Text("将删除所有原文及各翻译方式保存的结果，清除后无法恢复。")
         }
+    }
+
+    private var emptyHistory: some View {
+        VStack(spacing: 8) {
+            Image(systemName: "book.closed")
+                .font(.system(size: 24, weight: .medium))
+                .foregroundColor(.accentColor)
+                .frame(width: 48, height: 48)
+                .background(MainLookupStyle.shape.fill(Color.accentColor.opacity(0.08)))
+                .accessibilityHidden(true)
+                .padding(.bottom, 4)
+            Text("随手一查，继续阅读")
+                .font(.system(size: 18, weight: .semibold))
+            Text("输入单词查释义，输入句子看翻译")
+                .font(.system(size: 13)).foregroundColor(lookupSecondaryInk)
+            Button("快捷键与设置", action: openSettings)
+                .buttonStyle(.bordered)
+                .padding(.top, 8)
+        }
+        .multilineTextAlignment(.center)
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 32)
     }
 }
 
@@ -52,22 +75,25 @@ private struct TranslationHistoryRow: View {
     var body: some View {
         ZStack(alignment: .topTrailing) {
             Button(action: action) {
-                VStack(alignment: .leading, spacing: 5) {
-                    ReadingText(String(group.source.prefix(160)), bold: true, fixedSize: 14)
+                VStack(alignment: .leading, spacing: 4) {
+                    ReadingText(String(group.source.prefix(160)), bold: true, fixedSize: 15)
                         .foregroundColor(.primary).lineLimit(2)
                         .padding(.trailing, 28)
-                    ReadingText(group.selected?.preview ?? "该方式尚无已保存结果", fixedSize: 12)
+                    ReadingText(group.selected?.preview ?? "该方式尚无已保存结果", fixedSize: 13)
                         .foregroundColor(lookupSecondaryInk).lineLimit(2)
-                    HStack(spacing: 8) {
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
                         Text(group.selectedMethod == .automatic ? "自动选择 · " + (group.selected?.title ?? "尚无结果") : group.selected?.title ?? group.selectedMethod.title(in: []))
+                        Spacer(minLength: 0)
                         Text(group.date.formatted(date: .abbreviated, time: .shortened))
-                    }.font(.system(size: 10)).foregroundColor(.secondary).lineLimit(1)
+                            .monospacedDigit()
+                            .layoutPriority(1)
+                    }.font(.system(size: 11)).foregroundColor(.secondary).lineLimit(1)
                 }
-                .frame(maxWidth: .infinity, alignment: .leading).padding(10)
-                .background(hovered ? Color.accentColor.opacity(0.10) : .clear)
-                .cornerRadius(7).contentShape(Rectangle())
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 8).padding(.vertical, 12)
+                .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(LookupRowStyle(hovered: hovered))
             Button(action: delete) {
                 Image(systemName: "trash")
                     .font(.system(size: 12))
