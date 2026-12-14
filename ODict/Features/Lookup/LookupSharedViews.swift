@@ -8,6 +8,7 @@ struct LookupFooter<Trailing: View>: View {
     let captureSelection: () -> Void
     let captureScreenshot: () -> Void
     let dragWindow: (NSEvent) -> Void
+    @State private var activeGuide: CaptureMethod?
     var showsCaptureTools = true
     @ViewBuilder var trailing: () -> Trailing
 
@@ -23,9 +24,9 @@ struct LookupFooter<Trailing: View>: View {
             Spacer().allowsHitTesting(false)
             PronunciationButton(text: model.query, owner: model.pronunciationOwner)
             if showsCaptureTools {
-                CaptureToolTipIcon(method: .selection, icon: "text.cursor", openSettings: openSettings, action: captureSelection)
-                CaptureToolTipIcon(method: .screenshot, icon: "viewfinder", openSettings: openSettings, action: captureScreenshot)
-                CaptureToolTipIcon(method: .hover, icon: "cursorarrow.rays", openSettings: openSettings)
+                CaptureToolTipIcon(activeGuide: $activeGuide, method: .selection, icon: "text.cursor", openSettings: openSettings, action: captureSelection)
+                CaptureToolTipIcon(activeGuide: $activeGuide, method: .screenshot, icon: "viewfinder", openSettings: openSettings, action: captureScreenshot)
+                CaptureToolTipIcon(activeGuide: $activeGuide, method: .hover, icon: "cursorarrow.rays", openSettings: openSettings)
                 Button(action: model.mode == .ai ? openAISettings : openSettings) {
                     Image(systemName: "gearshape").font(.system(size: 14))
                         .frame(width: 28, height: 28).contentShape(Rectangle())
@@ -43,19 +44,18 @@ struct LookupFooter<Trailing: View>: View {
 }
 
 /// Each guide shares its opt-in with settings; only explicit capture tools receive actions.
-/// Pending tooltip work is bounded to one cancellable delay per visible icon.
 private struct CaptureToolTipIcon: View {
     let method: CaptureMethod
     let icon: String
     let openSettings: () -> Void
     let action: (() -> Void)?
     @AppStorage private var enabled: Bool
-    @AppStorage(HoverTrigger.preferenceKey) private var hoverTrigger = HoverTrigger.control.rawValue
-    @State private var showsGuide = false
+    @Binding private var activeGuide: CaptureMethod?
+    private var showsGuide: Bool { activeGuide == method }
     @State private var showsAuthorization = false
-    @State private var pendingGuide: Task<Void, Never>?
 
-    init(method: CaptureMethod, icon: String, openSettings: @escaping () -> Void, action: (() -> Void)? = nil) {
+    init(activeGuide: Binding<CaptureMethod?>, method: CaptureMethod, icon: String, openSettings: @escaping () -> Void, action: (() -> Void)? = nil) {
+        _activeGuide = activeGuide
         self.method = method
         self.icon = icon
         self.openSettings = openSettings
@@ -64,49 +64,65 @@ private struct CaptureToolTipIcon: View {
     }
 
     var body: some View {
-        control
+        Button {
+            enabledBinding.wrappedValue.toggle()
+            activeGuide = method
+        } label: {
+            Image(systemName: icon).font(.system(size: 14))
+                .frame(width: 28, height: 28).contentShape(Rectangle())
+        }
+            .buttonStyle(.plain)
             .foregroundColor(enabled ? Color.accentColor : Color.gray)
             .accessibilityLabel(method.title)
             .accessibilityValue(enabled ? "已开启" : "已关闭")
-            .accessibilityHint(method == .hover ? (HoverTrigger(rawValue: hoverTrigger) ?? .control).instruction : "停留鼠标查看取词示意")
-            .onHover { hovering in
-                cancelPendingGuide()
-                // Keep the popover open while the pointer moves to its switch.
-                // Native popover dismissal handles clicks outside the guide.
-                guard hovering, !showsGuide else { return }
-                pendingGuide = Task { @MainActor in
-                    do { try await Task.sleep(nanoseconds: 400_000_000) }
-                    catch { return }
-                    guard !Task.isCancelled else { return }
-                    showsGuide = true
-                    pendingGuide = nil
-                }
+            .accessibilityHint("点击切换开关并查看取词示意")
+            .onHover { inside in
+                if inside { activeGuide = method }
             }
-            .popover(isPresented: $showsGuide, arrowEdge: .top) {
-                VStack(spacing: 12) {
-                    HStack {
-                        Text(method.title).font(AppTypography.section)
-                        Spacer()
-                        Text(enabled ? "已开启" : "已关闭")
-                            .font(AppTypography.caption)
-                            .foregroundColor(enabled ? Color.accentColor : Color.secondary)
-                        Toggle("启用\(method.title)", isOn: enabledBinding)
-                            .labelsHidden().toggleStyle(.switch).controlSize(.small)
-                    }
-                    CaptureMethodGuide(method: method)
-                }
-                .padding(18).frame(width: 320)
-                .alert("\(method.title)需要\(method.permissionTitle)权限", isPresented: $showsAuthorization) {
+            .background {
+                CaptureGuideAnchor(visible: showsGuide, dismiss: dismissGuide) { guide }
+                    .allowsHitTesting(false)
+            }
+            .onChange(of: showsGuide) { visible in
+                if !visible { showsAuthorization = false }
+            }
+            .onDisappear(perform: dismissGuide)
+    }
+
+    private var guide: some View {
+        VStack(spacing: 12) {
+            HStack {
+                Text(method.title).font(AppTypography.section)
+                Spacer()
+                Text(enabled ? "已开启" : "已关闭")
+                    .font(AppTypography.caption)
+                    .foregroundColor(enabled ? Color.accentColor : Color.secondary)
+                Toggle("启用\(method.title)", isOn: enabledBinding)
+                    .labelsHidden().toggleStyle(.switch).controlSize(.small)
+            }
+            if showsAuthorization && !enabled {
+                HStack {
+                    Text("开启\(method.title)需要\(method.permissionTitle)权限。")
+                        .font(AppTypography.caption)
+                    Spacer()
                     Button("前往设置") {
                         dismissGuide()
                         openSettings()
                     }
-                    Button("取消", role: .cancel) { }
-                } message: {
-                    Text("请在 ODict 设置中授权并开启\(method.title)。")
                 }
             }
-            .onDisappear(perform: dismissGuide)
+            CaptureMethodGuide(method: method)
+            if let action = action {
+                Button(method == .selection ? "读取选中文字" : "立即截图") {
+                    dismissGuide()
+                    action()
+                }
+                .buttonStyle(.bordered)
+                .disabled(!enabled)
+            }
+        }
+        .padding(18).frame(width: 320)
+        .fixedSize(horizontal: false, vertical: true)
     }
 
     private var enabledBinding: Binding<Bool> {
@@ -115,6 +131,7 @@ private struct CaptureToolTipIcon: View {
                 showsAuthorization = true
                 return
             }
+            showsAuthorization = false
             enabled = newValue
             if method == .hover {
                 NotificationCenter.default.post(name: HoverLookupController.preferenceChanged, object: nil)
@@ -122,32 +139,97 @@ private struct CaptureToolTipIcon: View {
         })
     }
 
-    @ViewBuilder private var control: some View {
-        if let action = action {
-            Button {
-                dismissGuide()
-                action()
-            } label: { symbol }
-                .buttonStyle(.plain)
-        } else {
-            symbol
-        }
-    }
-
-    private var symbol: some View {
-        Image(systemName: icon).font(.system(size: 14))
-            .frame(width: 28, height: 28).contentShape(Rectangle())
-    }
-
-    private func cancelPendingGuide() {
-        pendingGuide?.cancel()
-        pendingGuide = nil
-    }
-
     private func dismissGuide() {
-        cancelPendingGuide()
-        showsGuide = false
+        if showsGuide { activeGuide = nil }
         showsAuthorization = false
+    }
+}
+
+/// Keep the anchor clickable while the guide is open. A transient popover
+/// would treat the button's mouse-down as an outside click.
+private struct CaptureGuideAnchor<Content: View>: NSViewRepresentable {
+    let visible: Bool
+    let dismiss: () -> Void
+    let content: () -> Content
+
+    func makeNSView(context: Context) -> Anchor { Anchor() }
+
+    func updateNSView(_ view: Anchor, context: Context) {
+        guard visible else { view.reset(); return }
+        view.present(content(), dismiss: dismiss)
+    }
+
+    static func dismantleNSView(_ view: Anchor, coordinator: ()) {
+        view.reset()
+    }
+
+    final class Anchor: NSView, NSPopoverDelegate {
+        private var popover: NSPopover?
+        private var monitor: Any?
+        private var dismiss: (() -> Void)?
+
+        func present(_ content: Content, dismiss: @escaping () -> Void) {
+            guard let window = window else { return }
+            self.dismiss = dismiss
+            if let bubble = popover, let host = bubble.contentViewController as? NSHostingController<Content> {
+                host.rootView = content
+                host.view.layoutSubtreeIfNeeded()
+                let size = host.view.fittingSize
+                if bubble.contentSize != size { bubble.contentSize = size }
+                return
+            }
+            let bubble = NSPopover()
+            bubble.animates = false
+            bubble.behavior = .applicationDefined
+            bubble.delegate = self
+            let host = NSHostingController(rootView: content)
+            bubble.contentViewController = host
+            bubble.contentSize = host.view.fittingSize
+            popover = bubble
+            bubble.show(relativeTo: bounds, of: self, preferredEdge: .maxY)
+            NotificationCenter.default.addObserver(self, selector: #selector(closeGuide),
+                name: NSApplication.didResignActiveNotification, object: nil)
+            NotificationCenter.default.addObserver(self, selector: #selector(closeGuide),
+                name: NSWindow.didChangeOcclusionStateNotification, object: window)
+            monitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown, .keyDown]) { [weak self] event in
+                guard let self = self else { return event }
+                if event.type == .keyDown {
+                    guard event.keyCode == 53 else { return event }
+                    self.popover?.close()
+                    return nil
+                }
+                if event.window === self.window && self.bounds.contains(self.convert(event.locationInWindow, from: nil)) {
+                    return event
+                }
+                if event.window !== self.popover?.contentViewController?.view.window {
+                    self.popover?.close()
+                }
+                return event
+            }
+        }
+
+        @objc private func closeGuide(_ notification: Notification) {
+            if let window = notification.object as? NSWindow, window.occlusionState.contains(.visible) { return }
+            popover?.close()
+        }
+
+        func popoverDidClose(_ notification: Notification) {
+            let callback = dismiss
+            reset()
+            callback?()
+        }
+
+        func reset() {
+            guard popover != nil else { return }
+            if let monitor = monitor { NSEvent.removeMonitor(monitor) }
+            monitor = nil
+            NotificationCenter.default.removeObserver(self, name: NSApplication.didResignActiveNotification, object: nil)
+            NotificationCenter.default.removeObserver(self, name: NSWindow.didChangeOcclusionStateNotification, object: nil)
+            popover?.delegate = nil
+            popover?.close()
+            popover = nil
+            dismiss = nil
+        }
     }
 }
 
