@@ -187,7 +187,22 @@ enum LocalArticleDocument {
         if !article.correspondingHeadwords.isEmpty {
             lines.append("\(article.word) → \(article.correspondingHeadwords.joined(separator: "、"))（词典对应词条）")
         }
-        let content = lines.map { "<div>\(escape($0))</div>" }.joined()
-        return "<footer id=\"odict-source-footer\" style=\"display:block;clear:both;margin-top:24px;padding:12px 0 4px;border-top:1px solid var(--odict-rule,rgba(128,128,128,.25));font-family:-apple-system,BlinkMacSystemFont,sans-serif;font-size:12px;line-height:1.6;font-weight:400;color:var(--odict-secondary,GrayText);overflow-wrap:anywhere;\">" + content + "</footer>"
+        // Keep metadata independent of dictionary typography and generic footer/div rules.
+        let content = lines.map(escape).joined(separator: "\n")
+        return """
+        <footer id="odict-source-footer" style="
+            all: initial !important;
+            display: block !important;
+            clear: both !important;
+            padding: 8px 16px !important;
+            font: 400 11px/16px -apple-system, BlinkMacSystemFont, sans-serif !important;
+            text-align: center !important;
+            white-space: pre-line !important;
+            overflow-wrap: anywhere !important;
+            color-scheme: light dark !important;
+            color: CanvasText !important;
+            opacity: 0.52 !important;
+        ">\(content)</footer>
+        """
     }
 }
