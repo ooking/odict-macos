@@ -55,7 +55,7 @@ Apple Development 产物用于本机开发。公开提供直接下载安装包�
 
 ## GitHub 预览版上传（暂不公证）
 
-`scripts/upload-release.sh` 用于将现有 Apple Development 开发签名产物上传到固定仓库 `ooking/odict-macos`，并直接公开发布为 **Pre-release**。它不编译、不修改签名、不公证，也不提交代码或创建、推送标签。开发签名在其他电脑上的实际运行、权限和 Keychain 行为仍需单独验证。
+`scripts/upload-release.sh` 用于将现有 Apple Development 开发签名产物上传到固定仓库 `ooking/odict-macos`，并直接公开发布为 **Pre-release**。它不编译、不修改签名、不公证，也不提交代码或推送分支。远程缺少标签时，输入 `y` 才会推送标签并继续发布。开发签名在其他电脑上的实际运行、权限和 Keychain 行为仍需单独验证。
 
 先安装 GitHub CLI，并以有仓库发布权限的账号登录：
 
@@ -68,7 +68,9 @@ gh auth login --hostname github.com
 
 确认已有 Release 产物来自待发布代码，且应用版本号正确。脚本读取 **产物** 的版本与 Build 号，不读取当前源码版本，也无法证明旧产物对应哪个提交。尤其在有未提交修改时，应自行确认待发布源码、产物和标签一致。需要重新编译时，单独运行原有构建脚本。
 
-在确认正确的提交后，准备并推送标签，例如应用版本为 `1.0.1` 时：
+可直接运行上传脚本。远程缺少标签时，脚本会显示当前 HEAD，确认后创建并推送附注标签。已有本地标签指向 HEAD 时只推送，指向其他提交时停止。推送使用固定仓库的 HTTPS 地址，需要 Git 写入权限。
+
+也可手动准备并推送标签，例如应用版本为 `1.0.1` 时：
 
 ```sh
 git tag -a v1.0.1 <待发布提交的完整SHA> -m 'ODict 1.0.1 preview'

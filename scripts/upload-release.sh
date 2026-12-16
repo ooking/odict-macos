@@ -1,5 +1,5 @@
 #!/bin/sh
-# Upload an existing development build; never build, re-sign, or push code.
+# Upload an existing development build; never build, re-sign, or push branches.
 set -eu
 umask 077
 cd "$(dirname "$0")/.."
@@ -106,7 +106,42 @@ done
 
 # Use an explicit GitHub host, regardless of the current checkout or GH_HOST.
 gh_repo="github.com/$repo"
-gh api --hostname github.com "repos/$repo/git/ref/tags/$tag" >/dev/null || fail "无法确认远程标签 ${tag}；请先将对应版本标签推送到 GitHub。"
+ensure_release_tag() {
+    ref="refs/tags/$tag"
+    # A successful empty list means missing. API errors must stop publication.
+    match=$(gh api --hostname github.com "repos/$repo/git/matching-refs/tags/$tag" \
+        --jq ".[] | select(.ref == \"$ref\") | .ref") || fail "无法查询 ${repo} 的标签，请检查权限和网络连接。"
+    [ "$match" != "$ref" ] || return 0
+
+    commit=$(git rev-parse --verify HEAD) || fail '无法读取当前提交。'
+    if git show-ref --verify --quiet "$ref"; then
+        object=$(git rev-parse --verify "$ref") || fail '无法读取本地标签。'
+        [ "$(git rev-parse --verify "${object}^{commit}")" = "$commit" ] ||
+            fail "本地标签 ${tag} 指向其他提交，请核对后手动推送。"
+        create_tag=no
+        action='推送已有本地标签'
+    else
+        object=$commit
+        create_tag=yes
+        action='创建并推送标签'
+    fi
+
+    printf '远程仓库 %s 缺少标签 %s。请确认产物对应提交 %s。\n是否%s %s 并继续发布预览版？[y/N] ' \
+        "$repo" "$tag" "$commit" "$action" "$tag" >&2
+    IFS= read -r answer || fail '未收到确认，已停止发布。'
+    case "$answer" in
+        y|Y) ;;
+        *) fail '已取消发布。' ;;
+    esac
+
+    if [ "$create_tag" = yes ]; then
+        git tag -a "$tag" "$commit" -m "ODict $version preview" || fail '创建本地标签失败。'
+        object=$(git rev-parse --verify "$ref") || fail '无法读取新标签。'
+    fi
+    git push --no-follow-tags "https://github.com/${repo}.git" "$object:$ref" ||
+        fail "推送 ${tag} 失败，本地标签已保留，请检查远程状态和 Git 权限。"
+}
+
 # Listing also finds drafts; API errors must never be mistaken for an absent release.
 existing=$(gh api --hostname github.com --paginate "repos/$repo/releases?per_page=100" \
     --jq ".[] | select(.tag_name == \"$tag\") | .id") || fail '无法检查已有 Release，已停止。'
@@ -150,6 +185,8 @@ for filename in "$zip_name" "$checksum_name" "$notes_name"; do
 done
 echo "已打包 ODict ${version}（Build ${build_number}）：$output_dir/$zip_name"
 echo "即将发布至 ${repo}，标签 ${tag}，类型 Pre-release。"
+
+ensure_release_tag
 
 # A failed response can still mean the server created a draft, so warn from here on.
 remote_attempted=yes
