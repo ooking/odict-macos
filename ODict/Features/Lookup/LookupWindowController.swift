@@ -36,6 +36,8 @@ final class LookupWindowController: NSObject, NSWindowDelegate {
     private var isResizing = false
     private var anchor: CGRect?
     private var pinnedCaptureOrigin: CGPoint?
+    private var containerView: LookupWindowContainerView?
+    private var appliedBackdrop: (frosted: Bool, hex: String)?
 
     init(model: LookupModel, status: MenuBarController, actions: LookupWindowActions, preferences: UserDefaults = .standard) {
         self.model = model
@@ -52,6 +54,8 @@ final class LookupWindowController: NSObject, NSWindowDelegate {
             name: CaptureWindowSettings.heightChanged, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(captureAppearanceChanged),
             name: CaptureWindowSettings.appearanceChanged, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(windowBackdropChanged),
+            name: LookupWindowSettings.backdropChanged, object: nil)
     }
 
     private(set) var isHover = false
@@ -134,39 +138,40 @@ final class LookupWindowController: NSObject, NSWindowDelegate {
             togglePin: { [weak self] in self?.togglePin() },
             toggleExpand: { [weak self] in self?.toggleExpand() },
             openSetup: actions.openSetup))
-        hostingView.autoresizingMask = [.width, .height]
         if #available(macOS 13.0, *) { hostingView.sizingOptions = [] }
+        let cornerRadius: CGFloat
         if #available(macOS 26.0, *) {
-            let glass = NSGlassEffectView()
-            glass.style = .regular
-            glass.cornerRadius = 16
-            // Clip the backing surface too: the glass shape alone does not clip
-            // the borderless window's rectangular content surface at its corners.
-            glass.wantsLayer = true
-            glass.layer?.cornerRadius = glass.cornerRadius
-            glass.layer?.masksToBounds = true
-            glass.contentView = hostingView
-            panel.contentView = glass
+            cornerRadius = 16
         } else {
-            let material = NSVisualEffectView()
-            material.material = .popover
-            material.blendingMode = .behindWindow
-            material.state = .followsWindowActiveState
-            material.wantsLayer = true
-            material.layer?.cornerRadius = 12
-            material.layer?.masksToBounds = true
-            hostingView.frame = material.bounds
-            material.addSubview(hostingView)
-            panel.contentView = material
+            cornerRadius = 12
         }
-        if let contentView = panel.contentView {
-            let tracking = NSTrackingArea(
-                rect: .zero,
-                options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
-                owner: panel,
-                userInfo: nil)
-            contentView.addTrackingArea(tracking)
+        let container = LookupWindowContainerView(
+            frame: CGRect(origin: .zero, size: panel.contentLayoutRect.size),
+            cornerRadius: cornerRadius,
+            contentView: hostingView)
+        let tracking = NSTrackingArea(
+            rect: .zero,
+            options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
+            owner: panel,
+            userInfo: nil)
+        container.addTrackingArea(tracking)
+        panel.contentView = container
+        self.containerView = container
+        applyWindowBackdrop(force: true)
+    }
+
+    /// 仅更新位于 NSHostingView 下方的底板视图与窗口外观，不移出内容视图，避免查词结果消失。
+    private func applyWindowBackdrop(force: Bool = false) {
+        let frosted = LookupWindowSettings.frostedGlassEnabled(in: preferences)
+        let hex = LookupWindowSettings.backgroundColorHex(in: preferences)
+        if !force, let appliedBackdrop, appliedBackdrop.frosted == frosted, appliedBackdrop.hex == hex {
+            return
         }
+        appliedBackdrop = (frosted, hex)
+        let tintColor = LookupWindowSettings.backgroundColor(in: preferences)
+        panel.appearance = LookupWindowSettings.preferredAppearance(for: tintColor)
+        containerView?.updateBackdrop(frosted: frosted, tintColor: tintColor)
+        panel.invalidateShadow()
     }
 
     private func targetScreen() -> NSScreen? {
@@ -260,8 +265,9 @@ final class LookupWindowController: NSObject, NSWindowDelegate {
         updateSizingPolicy(restoresSize: startsSession)
         captureAppearanceChanged()
         if mode == .manual { model.beginManual() }
-        // Match native controls and WebKit's prefers-color-scheme to the white card.
-        panel.appearance = mode == .capture ? NSAppearance(named: .aqua) : nil
+        // 根据背景色亮度统一匹配窗口外观（同时覆盖主查词与取词模式）。
+        panel.appearance = LookupWindowSettings.preferredAppearance(
+            for: LookupWindowSettings.backgroundColor(in: preferences))
         model.resume()
         LifecycleDiagnostics.record("lookup.show.begin", panel: panel)
         isHover = hover && !panel.isKeyWindow
@@ -480,7 +486,13 @@ final class LookupWindowController: NSObject, NSWindowDelegate {
     }
 
     @objc private func captureAppearanceChanged() {
-        panel.alphaValue = isCapture ? CaptureWindowSettings.alpha(in: preferences) : 1
+        panel.alphaValue = isCapture
+            ? CaptureWindowSettings.alpha(in: preferences)
+            : LookupWindowSettings.mainAlpha(in: preferences)
+    }
+
+    @objc private func windowBackdropChanged() {
+        applyWindowBackdrop()
     }
 
     @objc private func captureWidthChanged() {
@@ -599,4 +611,174 @@ private final class LookupPanel: NSPanel {
 
     override var canBecomeKey: Bool { acceptsKeyboard }
     override var canBecomeMain: Bool { false }
+}
+
+/// 固定根容器：始终保持内容视图在最上层不脱离窗口，仅切换或更新底层背景视图。
+private final class LookupWindowContainerView: NSView {
+    private let cornerRadius: CGFloat
+    private let contentView: NSView
+    private var backdropView: NSView?
+    private var tintOverlayView: LookupTintOverlayView?
+
+    init(frame: NSRect, cornerRadius: CGFloat, contentView: NSView) {
+        self.cornerRadius = cornerRadius
+        self.contentView = contentView
+        super.init(frame: frame)
+        wantsLayer = true
+        layer?.cornerRadius = cornerRadius
+        layer?.masksToBounds = true
+
+        contentView.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(contentView)
+        pinToBounds(contentView)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    func updateBackdrop(frosted: Bool, tintColor: NSColor?) {
+        if frosted {
+            let material: NSVisualEffectView
+            if let existing = backdropView as? NSVisualEffectView {
+                material = existing
+            } else {
+                backdropView?.removeFromSuperview()
+                let created = NSVisualEffectView(frame: bounds)
+                created.blendingMode = .behindWindow
+                // 取词窗口以非激活浮窗弹出，必须固定为 .active，避免未选中时失活变灰或丢失背景色。
+                created.state = .active
+                created.wantsLayer = true
+                created.layer?.cornerRadius = cornerRadius
+                created.layer?.masksToBounds = true
+                installBackdrop(created)
+                material = created
+            }
+            // 有自定义背景色时用更通透的 .underWindowBackground 叠加半透明着色层，避免自带白雾盖住毛玻璃感；
+            // 跟随系统时使用原生 .popover 弹窗毛玻璃。
+            material.material = tintColor == nil ? .popover : .underWindowBackground
+
+            if let tintColor {
+                let overlay: LookupTintOverlayView
+                if let existing = tintOverlayView {
+                    overlay = existing
+                } else {
+                    let created = LookupTintOverlayView(frame: bounds, cornerRadius: cornerRadius)
+                    created.translatesAutoresizingMaskIntoConstraints = false
+                    addSubview(created, positioned: .below, relativeTo: contentView)
+                    pinToBounds(created)
+                    tintOverlayView = created
+                    overlay = created
+                }
+                overlay.tintColor = tintColor.withAlphaComponent(0.45)
+            } else {
+                tintOverlayView?.removeFromSuperview()
+                tintOverlayView = nil
+            }
+        } else {
+            tintOverlayView?.removeFromSuperview()
+            tintOverlayView = nil
+            let solid: LookupSolidBackdropView
+            if let existing = backdropView as? LookupSolidBackdropView {
+                solid = existing
+            } else {
+                backdropView?.removeFromSuperview()
+                let created = LookupSolidBackdropView(frame: bounds, cornerRadius: cornerRadius)
+                installBackdrop(created)
+                solid = created
+            }
+            solid.customColor = tintColor
+        }
+    }
+
+    private func installBackdrop(_ view: NSView) {
+        view.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(view, positioned: .below, relativeTo: contentView)
+        pinToBounds(view)
+        backdropView = view
+    }
+
+    private func pinToBounds(_ view: NSView) {
+        NSLayoutConstraint.activate([
+            view.leadingAnchor.constraint(equalTo: leadingAnchor),
+            view.trailingAnchor.constraint(equalTo: trailingAnchor),
+            view.topAnchor.constraint(equalTo: topAnchor),
+            view.bottomAnchor.constraint(equalTo: bottomAnchor),
+        ])
+    }
+}
+
+/// 毛玻璃模式下叠加在 NSVisualEffectView 上方的半透明着色层与细边框。
+private final class LookupTintOverlayView: NSView {
+    private let cornerRadius: CGFloat
+    var tintColor: NSColor? {
+        didSet { needsDisplay = true }
+    }
+
+    override var wantsUpdateLayer: Bool { true }
+
+    init(frame: NSRect, cornerRadius: CGFloat) {
+        self.cornerRadius = cornerRadius
+        super.init(frame: frame)
+        wantsLayer = true
+        layerContentsRedrawPolicy = .onSetNeedsDisplay
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override func updateLayer() {
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            layer?.backgroundColor = tintColor?.cgColor
+            layer?.cornerRadius = cornerRadius
+            layer?.masksToBounds = true
+            layer?.borderWidth = 1
+            layer?.borderColor = NSColor.separatorColor.cgColor
+        }
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        needsDisplay = true
+    }
+}
+
+/// 关闭毛玻璃效果时使用的不透明实色圆角容器，支持自定义色或跟随系统背景色。
+private final class LookupSolidBackdropView: NSView {
+    private let cornerRadius: CGFloat
+    var customColor: NSColor? {
+        didSet { needsDisplay = true }
+    }
+
+    override var wantsUpdateLayer: Bool { true }
+
+    init(frame: NSRect, cornerRadius: CGFloat) {
+        self.cornerRadius = cornerRadius
+        super.init(frame: frame)
+        wantsLayer = true
+        layerContentsRedrawPolicy = .onSetNeedsDisplay
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override func updateLayer() {
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            layer?.backgroundColor = (customColor ?? NSColor.windowBackgroundColor).cgColor
+            layer?.cornerRadius = cornerRadius
+            layer?.masksToBounds = true
+            layer?.borderWidth = 1
+            layer?.borderColor = NSColor.separatorColor.cgColor
+        }
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        needsDisplay = true
+    }
 }

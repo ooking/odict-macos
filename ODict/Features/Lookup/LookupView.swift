@@ -124,3 +124,102 @@ enum CaptureWindowSettings {
         return CGFloat(boundedMaximumHeight(saved))
     }
 }
+
+/// 查词窗口预设背景色项（hex 为空表示跟随系统外观）。
+struct LookupWindowColorPreset: Identifiable, Equatable {
+    let name: String
+    let hex: String
+    var id: String { hex }
+}
+
+/// 查词窗口外观偏好（与查询数据分离，不包含敏感信息）。
+enum LookupWindowSettings {
+    static let frostedGlassKey = "lookup.window.frostedGlass"
+    static let defaultFrostedGlass = true
+    static let backgroundColorHexKey = "lookup.window.backgroundColorHex"
+    static let defaultBackgroundColorHex = "#F6F2EA"
+    static let mainTransparencyKey = "lookup.main.transparency"
+    static let defaultTransparency = 0.0
+    static let transparencyRange = 0.0...50.0
+    static let backdropChanged = Notification.Name("LookupWindowSettings.backdropChanged")
+
+    static let colorPresets: [LookupWindowColorPreset] = [
+        LookupWindowColorPreset(name: "跟随系统", hex: ""),
+        LookupWindowColorPreset(name: "暖纸", hex: "#F6F2EA"),
+        LookupWindowColorPreset(name: "纯白", hex: "#FFFFFF"),
+        LookupWindowColorPreset(name: "雾灰", hex: "#F2F4F7"),
+        LookupWindowColorPreset(name: "护眼绿", hex: "#EAF3EC"),
+        LookupWindowColorPreset(name: "晴蓝", hex: "#EDF3FA"),
+        LookupWindowColorPreset(name: "深炭", hex: "#1E1F22"),
+        LookupWindowColorPreset(name: "夜蓝", hex: "#1B2230"),
+    ]
+
+    static func frostedGlassEnabled(in preferences: UserDefaults) -> Bool {
+        preferences.object(forKey: frostedGlassKey) as? Bool ?? defaultFrostedGlass
+    }
+
+    static func backgroundColorHex(in preferences: UserDefaults) -> String {
+        guard let saved = preferences.string(forKey: backgroundColorHexKey) else {
+            return defaultBackgroundColorHex
+        }
+        if saved.isEmpty { return "" }
+        return normalizedHex(saved) ?? defaultBackgroundColorHex
+    }
+
+    static func backgroundColor(in preferences: UserDefaults) -> NSColor? {
+        let hex = backgroundColorHex(in: preferences)
+        guard !hex.isEmpty else { return nil }
+        return nsColor(fromHex: hex)
+    }
+
+    static func normalizedHex(_ raw: String) -> String? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        let digits = trimmed.hasPrefix("#") ? String(trimmed.dropFirst()) : trimmed
+        guard digits.count == 6, UInt32(digits, radix: 16) != nil else { return nil }
+        return "#" + digits.uppercased()
+    }
+
+    static func nsColor(fromHex hex: String) -> NSColor? {
+        guard let normalized = normalizedHex(hex) else { return nil }
+        let digits = String(normalized.dropFirst())
+        guard let value = UInt32(digits, radix: 16) else { return nil }
+        let r = CGFloat((value >> 16) & 0xFF) / 255
+        let g = CGFloat((value >> 8) & 0xFF) / 255
+        let b = CGFloat(value & 0xFF) / 255
+        return NSColor(srgbRed: r, green: g, blue: b, alpha: 1)
+    }
+
+    static func hexString(from color: NSColor) -> String? {
+        guard let srgb = color.usingColorSpace(.sRGB) else { return nil }
+        let r = Int((min(max(srgb.redComponent, 0), 1) * 255).rounded())
+        let g = Int((min(max(srgb.greenComponent, 0), 1) * 255).rounded())
+        let b = Int((min(max(srgb.blueComponent, 0), 1) * 255).rounded())
+        return String(format: "#%02X%02X%02X", r, g, b)
+    }
+
+    /// 根据自定义背景色感知亮度自动匹配浅色/深色外观；跟随系统时返回 nil。
+    static func preferredAppearance(for color: NSColor?) -> NSAppearance? {
+        guard let color, let srgb = color.usingColorSpace(.sRGB) else { return nil }
+        let luminance = 0.299 * srgb.redComponent + 0.587 * srgb.greenComponent + 0.114 * srgb.blueComponent
+        return NSAppearance(named: luminance >= 0.55 ? .aqua : .darkAqua)
+    }
+
+    static func colorDescription(for hex: String) -> String {
+        if hex.isEmpty { return "跟随系统" }
+        let normalized = normalizedHex(hex) ?? defaultBackgroundColorHex
+        if let preset = colorPresets.first(where: { $0.hex == normalized }) {
+            return "\(preset.name) \(normalized)"
+        }
+        return "自定义 \(normalized)"
+    }
+
+    static func boundedTransparency(_ transparency: Double) -> Double {
+        guard transparency.isFinite else { return defaultTransparency }
+        return min(max(transparency, transparencyRange.lowerBound), transparencyRange.upperBound)
+    }
+
+    static func mainAlpha(in preferences: UserDefaults) -> CGFloat {
+        let saved = preferences.object(forKey: mainTransparencyKey) as? Double ?? defaultTransparency
+        return CGFloat(1 - boundedTransparency(saved) / 100)
+    }
+}

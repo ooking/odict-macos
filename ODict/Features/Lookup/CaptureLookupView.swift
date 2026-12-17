@@ -35,7 +35,6 @@ struct CaptureLookupView: View {
                 resultContent
             }
         }
-        .background(Color.white)
         .overlay(alignment: .top) {
             // 工具栏位于底部且未固定图钉时，在窗口上沿保留轻量拖动指示条
             if presentation.placesBarAtBottom && !presentation.isPinned {
@@ -54,7 +53,6 @@ struct CaptureLookupView: View {
                 LookupResizeGrip().frame(width: 14, height: 14).padding(2)
             }
         }
-        .environment(\.colorScheme, .light)
     }
 
     private var resultContent: some View {
