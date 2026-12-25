@@ -6,7 +6,7 @@ import SwiftUI
 enum AppAboutInformation {
     static let summary = "一款轻量的原生 macOS 词典，让查词与翻译随手可用。"
     static let developerName = "oKing"
-    static let email = "chenwenj@gmail.com"
+    static let email = "king@touchany.com"
     static let contact = URL(string: "mailto:\(email)")
     static let repository = URL(string: "https://github.com/ooking/odict-macos")
     static let feedback = URL(string: "https://github.com/ooking/odict-macos/issues")
